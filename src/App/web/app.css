@@ -215,3 +215,22 @@ h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: .22em; line-h
 .toast { animation-name: toastIn; }
 @keyframes toastIn { from { transform: translate(-50%, 16px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ── Piloto automático */
+.pilot-opt { margin-top: 14px; padding: 12px; border-radius: 14px; border: 1px solid rgba(56,225,255,.35);
+  background: linear-gradient(135deg, rgba(46,107,255,.10), rgba(56,225,255,.04)); }
+.pilot-opt .muted { margin: 6px 0 0 30px; font-family: var(--display); font-size: 12px; }
+.pilot { margin-top: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(4,6,10,.55); }
+.pilot-head { display: flex; align-items: center; gap: 8px; }
+.pilot-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.pilot-name { font: 700 10px var(--mono); letter-spacing: .16em; color: var(--faint); }
+.pilot-state { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pilot-count { font: 11px var(--mono); color: var(--faint); }
+.pilot-note { font-size: 12px; color: var(--dim); margin-top: 6px; }
+.pilot.on { border-color: rgba(56,225,255,.45); }
+.pilot.on .pilot-dot { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); animation: pulse 1.6s ease-in-out infinite; }
+.pilot.on .pilot-name { color: var(--cyan); }
+.pilot.alert { border-color: rgba(255,46,85,.5); }
+.pilot.alert .pilot-dot { background: var(--red); box-shadow: 0 0 8px var(--red); }
+.pilot.alert .pilot-name, .pilot.alert .pilot-note { color: #FF9AAE; }
+.pilot.done .pilot-dot { background: var(--text); box-shadow: 0 0 8px var(--text); }

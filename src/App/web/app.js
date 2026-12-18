@@ -200,9 +200,36 @@ function launchCard(l) {
     h('div', { class: 'track4' }, STEP_NAMES.map((name, i) =>
       h('div', { class: failed ? (i < Math.max(n, 1) ? 'err' : '') : (i + 1 < n || l.status === 'remote' ? 'on' : i + 1 === n ? 'on now' : '') }, name))),
     h('div', { class: 'status' }, l.detail || TEXT[l.status] || l.status),
+    l.status === 'remote' ? pilotRow(l) : null,
     l.link ? h('div', { class: 'actions' },
       h('a', { class: 'primary', href: l.link, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, l.link) }, 'Abrir en Claude'),
       h('button', { class: 'ghost', onclick: () => copy(l.link) }, 'Copiar')) : null);
+}
+
+const PILOT = {
+  off: 'Piloto apagado', waiting: 'Piloto listo', working: 'Claude trabajando', nudged: 'Pidió continuar',
+  question: 'Respondió una pregunta', permission: 'Espera tu permiso', limit: 'Esperando reinicio del límite',
+  done: 'Trabajo terminado', stuck: 'Piloto en pausa', stopped: 'Piloto detenido',
+};
+function pilotRow(l) {
+  const cls = l.pilot === 'permission' || l.pilot === 'stuck' ? ' alert' : l.pilot === 'done' ? ' done' : l.autopilot ? ' on' : '';
+  return h('div', { class: 'pilot' + cls },
+    h('div', { class: 'pilot-head' },
+      h('span', { class: 'pilot-dot' }),
+      h('span', { class: 'pilot-name' }, 'PILOTO'),
+      h('span', { class: 'pilot-state' }, PILOT[l.pilot] || l.pilot),
+      h('span', { class: 'pilot-count' }, l.nudges ? l.nudges + '/' + l.maxNudges : ''),
+      h('button', { class: 'btn-sm', onclick: () => setPilot(l, !l.autopilot) }, l.autopilot ? 'Pausar' : 'Activar')),
+    l.pilotNote ? h('div', { class: 'pilot-note' }, l.pilotNote) : null);
+}
+async function setPilot(l, on) {
+  try {
+    const n = await api('/api/launch/' + l.id + '/pilot', { method: 'POST', body: { on } });
+    const el = document.getElementById('launch-' + l.id);
+    if (el) el.replaceWith(launchCard(n));
+    toast(on ? 'Piloto automático activado' : 'Piloto en pausa');
+    if (on) watchPilot(l.id);
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
 }
 
 function openExternal(e, url) {
@@ -263,7 +290,7 @@ async function startRemote() {
     const needsCopy = current.ownerId !== chosenAccount.id;
     const l = await api('/api/resume', {
       method: 'POST',
-      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked },
+      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked, autopilot: $('autopilot').checked },
     });
     closeSheet();
     toast('Abriendo en la PC…');
@@ -288,11 +315,33 @@ function poll(id) {
       if (l.status === 'remote') {
         toast('Listo: pulsa «Abrir en Claude»');
         if (native && native.vibrate) native.vibrate();
-        polling.delete(id); return;
+        polling.delete(id);
+        if (l.autopilot) watchPilot(id);
+        return;
       }
       if (l.status === 'error' || l.status === 'closed') { polling.delete(id); return; }
     } catch (e) { if (e.message === '401') { polling.delete(id); return; } }
     setTimeout(tick, 1500);
+  };
+  tick();
+}
+
+// Mientras el piloto esté activo, refresca su estado cada 5 s.
+const pilots = new Set();
+function watchPilot(id) {
+  if (pilots.has(id)) return;
+  pilots.add(id);
+  const tick = async () => {
+    if (document.hidden) { setTimeout(tick, 5000); return; }
+    try {
+      const l = await api('/api/launch/' + id);
+      const i = state.launches.findIndex(x => x.id === id);
+      if (i >= 0) state.launches[i] = l;
+      const el = document.getElementById('launch-' + id);
+      if (el) el.replaceWith(launchCard(l));
+      if (!l.autopilot || ['done', 'stopped'].includes(l.pilot) || l.status === 'closed') { pilots.delete(id); return; }
+    } catch (e) { if (e.message === '401') { pilots.delete(id); return; } }
+    setTimeout(tick, 5000);
   };
   tick();
 }
@@ -311,7 +360,10 @@ async function load() {
   try {
     state = await api('/api/state');
     render();
-    for (const l of state.launches) if (!['remote', 'error', 'closed'].includes(l.status)) poll(l.id);
+    for (const l of state.launches) {
+      if (!['remote', 'error', 'closed'].includes(l.status)) poll(l.id);
+      else if (l.status === 'remote' && l.autopilot) watchPilot(l.id);
+    }
   } catch (e) {
     if (e.message === 'offline') {
       setPc('PC fuera de alcance · ¿Tailscale activo?', 'off');

@@ -29,6 +29,7 @@ internal sealed class TrayApp : ApplicationContext, IRemoteBackend
     {
         _settings = AppSettings.Load();
         _panel = new PanelForm();
+        Launcher.PilotNotice += (_, msg) => { if (_panel.IsHandleCreated) _panel.BeginInvoke(() => Notify("Piloto automático", msg, ToolTipIcon.Info)); };
         _ = _panel.Handle; // crea el handle en el hilo de UI
 
         _enabledItem = new ToolStripMenuItem("Vigilancia activada") { CheckOnClick = true, Checked = _settings.Enabled };

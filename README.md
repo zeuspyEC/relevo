@@ -45,6 +45,7 @@ teclado.
 | **Todas tus conversaciones** | Lista las conversaciones interactivas de `~/.claude/projects` con su título, carpeta y la cuenta que las creó. |
 | **Retomar con Remote Control** | Abre la conversación en una consola visible de la PC y obtiene el enlace de Remote Control. |
 | **Entre cuentas** | Si la conversación es de otra cuenta, confirma el aviso oficial de Claude Code «Copy to … and continue» (solo si lo autorizas). |
+| **Piloto automático** | Lleva la sesión hasta el final sin ti: elige la opción recomendada cuando Claude pregunta, le pide continuar cuando se detiene y, si la cuenta llega al límite, espera su reinicio y retoma. |
 | **Fuera de casa** | El celular se conecta por **Tailscale**: cifrado, sin abrir puertos en el router, desde cualquier red. |
 | **Siempre lista** | Arranca con Windows y evita que la PC se suspenda mientras el acceso del celular está activo. |
 | **Modo demo** | `Relevo.exe --demo` oculta correos, títulos, nombre del equipo e IP para hacer capturas públicas. |
@@ -84,6 +85,23 @@ flowchart LR
 - **Servidor para el celular.** Kestrel escucha **solo** en `127.0.0.1` y en la IP de Tailscale. Cada
   petición a `/api` exige la clave de emparejamiento (comparación en tiempo constante, bloqueo tras 8
   intentos fallidos). La carpeta y el ID que se abren salen del disco, nunca del celular.
+
+## Piloto automático
+
+Al retomar una conversación desde el celular, activa **Piloto automático**. Relevo abre Claude Code con
+el modo de permisos oficial `--permission-mode auto` y vigila la consola:
+
+| Lo que ve en la consola | Lo que hace el piloto |
+|---|---|
+| Claude trabajando (`esc to interrupt`, compactando) | Espera. |
+| Una pregunta de opciones | Elige la opción marcada (la recomendada). |
+| Claude terminó su turno pero no el trabajo | Le pide continuar, hasta 40 veces, y se detiene si no avanza 3 veces seguidas. |
+| La cuenta llegó al límite | Espera a que **esa misma cuenta** se reinicie y retoma. |
+| Un permiso que el modo auto considera delicado | **No lo aprueba**: te avisa para que decidas desde la app de Claude o la PC. |
+| Claude responde `[[FIN]]` | Da el trabajo por terminado y te avisa. |
+
+Puedes pausarlo o reactivarlo en cualquier momento desde la tarjeta de la sesión en el celular.
+El piloto nunca cambia de cuenta por su cuenta.
 
 ## Requisitos
 
@@ -157,7 +175,7 @@ src/
 ├─ App/            Bandeja (WinForms) + servidor (Kestrel) + app web embebida
 │  ├─ TrayApp.cs   Ícono, avisos, acciones
 │  ├─ PanelForm.cs Panel emergente
-│  ├─ Launcher.cs  Abre y vigila la consola de Claude Code
+│  ├─ Launcher.cs  Abre y vigila la consola de Claude Code; piloto automático
 │  ├─ Remote.cs    API para el celular
 │  ├─ Chats.cs     Catálogo de conversaciones
 │  └─ web/         App web (HTML/CSS/JS sin dependencias)

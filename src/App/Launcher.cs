@@ -1,3 +1,4 @@
+using Relevo.Shared;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -22,6 +23,16 @@ internal sealed class Launch
     public volatile string? Detail;
     public bool AllowCopy { get; init; }
     public bool AllowTrust { get; init; }
+    public string ConfigDir { get; init; } = "";
+
+    // ── Piloto automático
+    /// <summary>Encendido o pausado (se puede cambiar desde el celular en cualquier momento).</summary>
+    public volatile bool Autopilot;
+    /// <summary>off · waiting · working · nudged · question · permission · limit · done · stuck · stopped</summary>
+    public volatile string Pilot = "off";
+    public volatile string? PilotNote;
+    public int Nudges;
+    public int Answers;
 }
 
 /// <summary>
@@ -45,7 +56,10 @@ internal static class Launcher
 
     public static Launch? Get(string id) => All.TryGetValue(id, out var l) ? l : null;
 
-    public static Launch Start(ClaudeAccount account, string sessionId, string? cwd, string title, bool allowCopy, bool allowTrust)
+    /// <summary>Avisos del piloto (límite, permiso pendiente, terminado) para mostrarlos en la bandeja.</summary>
+    public static event Action<Launch, string>? PilotNotice;
+
+    public static Launch Start(ClaudeAccount account, string sessionId, string? cwd, string title, bool allowCopy, bool allowTrust, bool autopilot = false)
     {
         if (Demo.On) throw new InvalidOperationException("Modo demo: las conversaciones son de ejemplo y no se pueden abrir.");
         if (!SafeId.IsMatch(sessionId)) throw new ArgumentException("ID de sesión no válido.");
@@ -53,7 +67,7 @@ internal static class Launcher
         var safeTitle = new string(account.Label.Where(ch => char.IsLetterOrDigit(ch) || ch is '@' or '.' or '-' or '_').ToArray());
 
         var psi = new ProcessStartInfo("cmd.exe",
-            $"/k title Claude - {safeTitle} & claude --resume {sessionId} --remote-control")
+            $"/k title Claude - {safeTitle} & claude --resume {sessionId} --remote-control" + (autopilot ? " --permission-mode auto" : ""))
         {
             UseShellExecute = false,
             CreateNoWindow = false,
@@ -71,12 +85,19 @@ internal static class Launcher
             Title = title,
             AllowCopy = allowCopy,
             AllowTrust = allowTrust,
+            ConfigDir = account.ConfigDir,
+            Autopilot = autopilot,
+            Pilot = autopilot ? "waiting" : "off",
         };
         var p = Process.Start(psi) ?? throw new InvalidOperationException("No se pudo abrir la consola.");
         launch.Pid = p.Id;
         All[launch.Id] = launch;
-        Log.Write($"retomar {sessionId} con {account.Id} en {dir} (copia={allowCopy}, confianza={allowTrust}) pid={p.Id}");
-        _ = Task.Run(() => WatchAsync(launch, p));
+        Log.Write($"retomar {sessionId} con {account.Id} en {dir} (copia={allowCopy}, confianza={allowTrust}, piloto={autopilot}) pid={p.Id}");
+        _ = Task.Run(async () =>
+        {
+            await WatchAsync(launch, p);
+            if (launch.Status == "remote") await Pilot.RunAsync(launch, p, n => PilotNotice?.Invoke(launch, n));
+        });
         return launch;
     }
 
@@ -161,6 +182,148 @@ internal static class Launcher
             l.Detail = ex.Message;
             Log.Write("watch: " + ex);
         }
+    }
+}
+
+/// <summary>
+/// Piloto automático: mantiene la sesión avanzando sin que tengas que estar frente a la PC.
+/// - Arranca Claude Code con <c>--permission-mode auto</c>: Claude Code aprueba solo lo seguro y lo riesgoso
+///   lo sigue preguntando. El piloto NO aprueba esos permisos: avisa para que decidas tú (celular o PC).
+/// - Si Claude hace una pregunta de opciones, elige la que está marcada (la recomendada).
+/// - Si Claude termina su turno sin haber acabado, le pide que continúe (con tope y sin repetir en bucle).
+/// - Si la cuenta llega al límite, espera a que se reinicie esa misma cuenta y sigue. No cambia de cuenta.
+/// - Termina cuando Claude responde [[FIN]] o al llegar al tope de empujones.
+/// </summary>
+internal static class Pilot
+{
+    public const int MaxNudges = 40;
+    public const int MaxAnswers = 40;
+    private const string Nudge =
+        "Piloto automático de Relevo: continúa con el siguiente paso sin esperar mi confirmación. " +
+        "Si hay que elegir, elige la opción que recomiendes y sigue. Verifica lo que hagas. " +
+        "Cuando todo el trabajo esté terminado y verificado, responde solo la palabra FIN entre dos pares de corchetes.";
+
+    private static readonly Regex Busy = new(@"esc to interrupt|Compacting conversation", RegexOptions.IgnoreCase);
+    private static readonly Regex Question = new(@"Enter to select|to navigate · Esc", RegexOptions.IgnoreCase);
+    private static readonly Regex Permission = new(@"Do you want to (proceed|make this edit|create|allow|run)|Allow this", RegexOptions.IgnoreCase);
+    private static readonly Regex Limit = new(@"hit your (usage )?limit|usage limit reached|limit reached|out of (extra )?usage|rate limit", RegexOptions.IgnoreCase);
+    private static readonly Regex Done = new(@"\[\[\s*FIN\s*\]\]");
+
+    public static async Task RunAsync(Launch l, Process p, Action<string> notify)
+    {
+        string? lastScreen = null;
+        var stableSince = DateTime.Now;
+        var lastAction = DateTime.Now;
+        var idleNudgesInRow = 0;
+        var noticed = "";
+        var footerLogged = false;
+        void Notice(string key, string msg) { if (noticed == key) return; noticed = key; notify(msg); }
+
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(3000);
+                if (p.HasExited) { l.Pilot = "stopped"; l.PilotNote = "La consola se cerró."; return; }
+                if (!l.Autopilot) { if (l.Pilot is not ("done" or "stuck")) l.Pilot = "off"; continue; }
+                if (l.Pilot is "done") continue;
+
+                var screen = ConsoleIo.ReadTail(l.Pid, 45);
+                if (screen is null) continue;
+                var tail = string.Join('\n', screen.Split('\n').TakeLast(22));
+                if (!footerLogged)
+                {
+                    footerLogged = true;
+                    var foot = screen.Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).TakeLast(2);
+                    Log.Write($"piloto {l.Id}: pie de la consola → {string.Join(" | ", foot)}");
+                }
+
+                if (screen != lastScreen) { lastScreen = screen; stableSince = DateTime.Now; }
+                var stableFor = DateTime.Now - stableSince;
+
+                if (Busy.IsMatch(tail))
+                {
+                    l.Pilot = "working"; l.PilotNote = "Claude está trabajando.";
+                    idleNudgesInRow = 0; noticed = "";
+                    continue;
+                }
+
+                if (Limit.IsMatch(tail))
+                {
+                    var resume = ResumeTime(l.ConfigDir);
+                    l.Pilot = "limit";
+                    l.PilotNote = resume is { } r ? $"Cuenta al límite. Sigo sola cuando se reinicie ({Theme.When(r)})." : "Cuenta al límite. Sigo cuando se reinicie.";
+                    Notice("limit", $"{l.AccountLabel} llegó al límite. El piloto seguirá al reiniciarse.");
+                    if (resume is { } at ? DateTimeOffset.Now < at.AddMinutes(1) : DateTime.Now - lastAction < TimeSpan.FromMinutes(30)) continue;
+                    if (!SendNudge(l)) continue;
+                    lastAction = DateTime.Now; noticed = "";
+                    continue;
+                }
+
+                if (Permission.IsMatch(tail))
+                {
+                    l.Pilot = "permission";
+                    l.PilotNote = "Claude pide permiso para algo que el modo auto considera delicado. Apruébalo tú desde la app de Claude o la PC.";
+                    Notice("perm", $"Claude pide permiso en «{l.Title}». Revísalo desde la app de Claude.");
+                    continue;
+                }
+
+                if (Question.IsMatch(tail))
+                {
+                    if (stableFor < TimeSpan.FromSeconds(4)) continue;
+                    if (l.Answers >= MaxAnswers) { Stuck(l, notify, "Demasiadas preguntas seguidas."); continue; }
+                    l.Answers++;
+                    l.Pilot = "question"; l.PilotNote = "Claude preguntó: elegí la opción recomendada.";
+                    ConsoleIo.SendKeys(l.Pid, ConsoleIo.Key.Enter);
+                    lastAction = DateTime.Now;
+                    continue;
+                }
+
+                // Turno terminado: la pantalla quieta, sin trabajo en curso.
+                if (stableFor < TimeSpan.FromSeconds(12) || DateTime.Now - lastAction < TimeSpan.FromSeconds(20)) continue;
+
+                if (Done.IsMatch(tail))
+                {
+                    l.Pilot = "done"; l.PilotNote = "Claude dio el trabajo por terminado.";
+                    Notice("done", $"«{l.Title}» terminó.");
+                    continue;
+                }
+                if (l.Nudges >= MaxNudges) { Stuck(l, notify, $"Llegué al tope de {MaxNudges} empujones."); continue; }
+                if (idleNudgesInRow >= 3) { Stuck(l, notify, "Claude se detiene sin avanzar; necesita que lo revises."); continue; }
+
+                if (SendNudge(l)) { lastAction = DateTime.Now; idleNudgesInRow++; }
+            }
+        }
+        catch (Exception ex) { l.Pilot = "stopped"; l.PilotNote = ex.Message; Log.Write("piloto: " + ex); }
+    }
+
+    private static bool SendNudge(Launch l)
+    {
+        if (!ConsoleIo.SendText(l.Pid, Nudge)) return false;
+        Thread.Sleep(400);
+        ConsoleIo.SendKeys(l.Pid, ConsoleIo.Key.Enter);
+        l.Nudges++;
+        l.Pilot = "nudged"; l.PilotNote = $"Le pedí que continúe ({l.Nudges}/{MaxNudges}).";
+        Log.Write($"piloto {l.Id}: continuar #{l.Nudges}");
+        return true;
+    }
+
+    private static void Stuck(Launch l, Action<string> notify, string why)
+    {
+        if (l.Pilot == "stuck") return;
+        l.Pilot = "stuck"; l.PilotNote = why;
+        notify($"Piloto en pausa en «{l.Title}»: {why}");
+    }
+
+    /// <summary>Cuándo vuelve a tener cupo la cuenta (la mayor hora de reinicio entre las ventanas llenas).</summary>
+    private static DateTimeOffset? ResumeTime(string configDir)
+    {
+        var u = UsageInfo.Load(AppPaths.NormalizeConfigDir(configDir));
+        if (u is null) return null;
+        var full = new[] { u.FiveHour, u.SevenDay }.Where(w => w?.Percent >= 99 && w.ResetsAt is not null).Select(w => w!.ResetsAt!.Value).ToList();
+        if (full.Count > 0) return full.Max();
+        var any = new[] { u.FiveHour?.ResetsAt, u.SevenDay?.ResetsAt }.Where(t => t > DateTimeOffset.Now).ToList();
+        return any.Count > 0 ? any.Min() : null;
     }
 }
 

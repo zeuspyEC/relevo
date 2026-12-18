@@ -178,7 +178,8 @@ internal sealed class RemoteServer : IAsyncDisposable
     // ───────────── API ─────────────
 
     private sealed record SelectBody(string? AccountId);
-    private sealed record ResumeBody(string? SessionId, string? AccountId, bool AllowCopy, bool AllowTrust);
+    private sealed record ResumeBody(string? SessionId, string? AccountId, bool AllowCopy, bool AllowTrust, bool Autopilot);
+    private sealed record PilotBody(bool On);
 
     private void MapApi(WebApplication app)
     {
@@ -234,7 +235,7 @@ internal sealed class RemoteServer : IAsyncDisposable
 
             try
             {
-                var launch = Launcher.Start(acct, chat.SessionId, chat.Cwd, chat.Title, body.AllowCopy, body.AllowTrust);
+                var launch = Launcher.Start(acct, chat.SessionId, chat.Cwd, chat.Title, body.AllowCopy, body.AllowTrust, body.Autopilot);
                 _backend.Notify($"Desde el celular: «{chat.Title}» se abrió con {acct.Label}.");
                 return Results.Ok(LaunchDto(launch));
             }
@@ -243,6 +244,16 @@ internal sealed class RemoteServer : IAsyncDisposable
 
         app.MapGet("/api/launch/{id}", (string id) =>
             Launcher.Get(id) is { } l ? Results.Ok(LaunchDto(l)) : Results.NotFound());
+
+        // Encender o pausar el piloto automático de una sesión abierta desde aquí.
+        app.MapPost("/api/launch/{id}/pilot", (string id, PilotBody body) =>
+        {
+            if (Launcher.Get(id) is not { } l) return Results.NotFound();
+            l.Autopilot = body.On;
+            if (body.On && l.Pilot is "off" or "stuck" or "done") { l.Pilot = "waiting"; l.PilotNote = null; l.Nudges = 0; l.Answers = 0; }
+            Log.Write($"piloto {id}: {(body.On ? "encendido" : "pausado")}");
+            return Results.Ok(LaunchDto(l));
+        });
     }
 
     private static object? Window(UsageWindow? w) => w is null ? null : new
@@ -261,5 +272,10 @@ internal sealed class RemoteServer : IAsyncDisposable
         detail = l.Detail,
         link = l.Link,
         startedAt = l.StartedAt.ToUnixTimeMilliseconds(),
+        autopilot = l.Autopilot,
+        pilot = l.Pilot,
+        pilotNote = l.PilotNote,
+        nudges = l.Nudges,
+        maxNudges = Pilot.MaxNudges,
     };
 }

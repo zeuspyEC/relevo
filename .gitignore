@@ -1,8 +1,16 @@
-bin/
-obj/
+# Rust
+target/
+# Compilados y salidas
 dist/
 out/
+# Android
+android/**/build/
+android/.gradle/
+*.jks
+*.keystore
+keystore.properties
+local.properties
+# Editores
 .vs/
-*.user
-*.suo
-target/
+.vscode/
+.idea/

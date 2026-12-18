@@ -21,7 +21,13 @@ pub fn documents() -> PathBuf {
     crate::system::known_documents().unwrap_or_else(|| home().join("Documents"))
 }
 
-pub fn root() -> PathBuf { local_app_data().join("Relevo") }
+pub fn root() -> PathBuf {
+    // Las pruebas automáticas no escriben en los datos reales del usuario.
+    if cfg!(test) {
+        return std::env::temp_dir().join("relevo-pruebas");
+    }
+    local_app_data().join("Relevo")
+}
 pub fn usage_dir() -> PathBuf { root().join("usage") }
 pub fn tap_config_file() -> PathBuf { root().join("tap.json") }
 pub fn settings_file() -> PathBuf { root().join("settings.json") }

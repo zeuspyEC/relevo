@@ -23,6 +23,9 @@
   - Si Claude te pide una decisión, el piloto no responde por ti: un menú de opciones o una pregunta
     técnica, de costos, de borrar, publicar, producción, credenciales y similares.
   - Marca la sesión como «Espera tu decisión», te avisa y retoma cuando contestas.
+  - **Contestas desde Relevo**: las opciones del menú aparecen como botones, o escribes la respuesta,
+    y Relevo la escribe en la sesión de la PC sin abrir la app de Claude. Antes de enviar comprueba que
+    el menú en pantalla sea el mismo.
   - Lo trivial sí lo responde desde la primera vez: si Claude ofrece algo extra, le dice que no hace
     falta, y si pregunta si sigue con lo pedido, le dice que sí.
 
@@ -36,6 +39,7 @@
     conversación que alguien está usando.
 - Las teclas de control se envían de a una, y el aviso de confianza de carpeta se reintenta si sigue en
   pantalla.
+- Las pruebas automáticas ya no escriben en la carpeta de datos real (`%LOCALAPPDATA%\Relevo`).
 - Los comandos de verificación corren dentro de un contenedor de procesos de Windows (Job Object). Al
   vencer el tiempo límite se cierra exactamente ese árbol de procesos. Antes se usaba `taskkill /T`, que
   podía alcanzar procesos ajenos.

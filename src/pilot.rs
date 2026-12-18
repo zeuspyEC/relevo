@@ -90,6 +90,78 @@ fn set(l: &Launch, pilot: &str, note: Option<String>) {
     let mut s = l.st.lock();
     s.pilot = pilot.into();
     s.pilot_note = note;
+    if !can_reply(pilot) {
+        s.options.clear();
+        s.suggestions.clear();
+        s.question = None;
+    }
+}
+
+/// Estados en los que Claude espera algo del usuario y se le puede contestar desde Relevo.
+pub fn can_reply(pilot: &str) -> bool {
+    matches!(pilot, "decision" | "permission" | "stuck" | "done" | "off")
+}
+
+/// Tu respuesta desde Relevo: elige una opción del menú (por su texto, comprobado en la pantalla
+/// actual) o escribe un mensaje. Devuelve un error legible si no se puede.
+pub fn reply(l: &Launch, option: Option<&str>, text: Option<&str>) -> Result<String, String> {
+    let (pid, pilot) = {
+        let s = l.st.lock();
+        (s.pid, s.pilot.clone())
+    };
+    if !can_reply(&pilot) {
+        return Err("Claude no está esperando una respuesta ahora.".into());
+    }
+    if !console::alive(pid) {
+        return Err("La consola de esa sesión ya no está abierta.".into());
+    }
+    let screen = console::read_tail(pid, 45).unwrap_or_default();
+    let lines: Vec<&str> = screen.lines().collect();
+    let tail = lines[lines.len().saturating_sub(22)..].join("\n");
+    if BUSY.is_match(&tail) {
+        return Err("Claude está trabajando; espera a que termine.".into());
+    }
+    let menu = launcher::menu(&tail).filter(|_| launcher::MENU_HINT.is_match(&tail));
+    let what = match (option, menu) {
+        (Some(want), Some((opts, sel))) => {
+            let Some(i) = opts.iter().position(|o| o == want) else {
+                return Err("El menú cambió en la PC; actualiza y vuelve a elegir.".into());
+            };
+            let mut keys = vec![if i > sel { Key::Down } else { Key::Up }; i.abs_diff(sel)];
+            keys.push(Key::Enter);
+            if !console::send_keys(pid, &keys) {
+                return Err("No pude escribir en la consola.".into());
+            }
+            format!("Elegiste «{want}».")
+        }
+        (Some(_), None) => return Err("Ese menú ya no está en pantalla.".into()),
+        (None, Some(_)) => return Err("Claude muestra un menú: elige una de sus opciones.".into()),
+        (None, None) => {
+            let t = text.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+            if t.is_empty() {
+                return Err("Escribe una respuesta.".into());
+            }
+            if !console::send_text(pid, &t) {
+                return Err("No pude escribir en la consola.".into());
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            console::send_keys(pid, &[Key::Enter]);
+            format!("Le respondiste: «{}».", util::trim(&t, 120))
+        }
+    };
+    {
+        let mut s = l.st.lock();
+        s.options.clear();
+        s.suggestions.clear();
+        s.question = None;
+        if s.autopilot {
+            s.pilot = "waiting".into();
+            s.nudges = 0;
+        }
+        s.pilot_note = Some(what.clone());
+    }
+    paths::log(format!("piloto {}: respuesta del usuario desde Relevo", l.id));
+    Ok(what)
 }
 
 fn send_nudge(l: &Launch, pid: u32) -> bool {
@@ -132,11 +204,39 @@ pub fn pending_decision(tail: &str, screen: &str) -> Option<String> {
             .unwrap_or_else(|| "Claude te hace una pregunta con opciones.".into());
         return Some(util::trim(&util::squash(&q), 200));
     }
-    reply_signature(screen).filter(|r| classify(r) == Ask::Decision).map(|r| util::trim(&r, 200))
+    reply_text(screen).filter(|r| classify(r) == Ask::Decision).map(|r| util::trim(&util::squash(&r), 200))
 }
 
-fn wait_decision(l: &Launch, question: &str, noticed: &mut String) {
-    set(l, "decision", Some(format!("Espera tu decisión: «{question}». Contéstale desde la app de Claude; el piloto sigue cuando respondas.")));
+/// Alternativas que Claude propone en su texto («1. …», «- …»), para ofrecerlas como respuesta rápida.
+pub fn suggestions(reply: &str) -> Vec<String> {
+    static ITEM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*(?:\d+[.)]|[-•*]|\(?[a-c]\))\s+(?:\*\*)?(?P<t>[^\n]{3,})").unwrap());
+    let mut out: Vec<String> = ITEM
+        .captures_iter(reply)
+        .map(|c| {
+            let t = c["t"].replace(['*', '`'], "");
+            // «Opción (recomendada): explicación larga» → «Opción (recomendada)».
+            let t = match t.find(':') {
+                Some(i) if i >= 3 && i <= 90 => t[..i].to_string(),
+                _ => t,
+            };
+            t.trim().trim_end_matches([':', ';', '.']).to_string()
+        })
+        .filter(|t| t.chars().count() >= 3)
+        .collect();
+    out.dedup();
+    out.truncate(5);
+    out.into_iter().map(|t| util::trim(&t, 140)).collect()
+}
+
+fn wait_decision(l: &Launch, question: &str, tail: &str, full: Option<&str>, noticed: &mut String) {
+    set(l, "decision", Some(format!("Espera tu decisión: «{question}». Contéstale desde Relevo o la app de Claude; el piloto sigue cuando respondas.")));
+    {
+        let mut s = l.st.lock();
+        s.options = launcher::menu(tail).map(|m| m.0).unwrap_or_default();
+        s.question = Some(util::trim(full.unwrap_or(question), 1500));
+        s.suggestions = if s.options.is_empty() { full.map(suggestions).unwrap_or_default() } else { Vec::new() };
+    }
     notice(&format!("decision:{question}"), format!("Hay una decisión que requiere tu atención en «{}»: {question}", l.title), noticed);
 }
 
@@ -165,7 +265,9 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
     let mut last_reply: Option<String> = None;
     let mut noticed = String::new();
     let mut footer_logged = false;
-    let mut awaiting_busy: Option<Instant> = None;
+    // Al arrancar, Claude tarda en empezar con el primer mensaje: no se le pide continuar hasta que trabaje
+    // (o pasen 90 s). Antes se gastaba un «continúa» innecesario al inicio de cada sesión.
+    let mut awaiting_busy: Option<Instant> = Some(Instant::now());
     // Pregunta que espera tu decisión (tal como se detectó, para saber cuándo contestaste).
     let mut decision_q: Option<String> = None;
 
@@ -256,9 +358,10 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
             continue;
         }
         if PERMISSION.is_match(&tail) {
-            let note = "Claude pide permiso para algo que el modo auto considera delicado. Apruébalo tú desde la app de Claude o la PC.";
+            let note = "Claude pide permiso para algo que el modo auto considera delicado. Decide tú desde Relevo, la app de Claude o la PC.";
             set(l, "permission", Some(note.into()));
-            notice("perm", format!("Claude pide permiso en «{}». Revísalo desde la app de Claude.", l.title), &mut noticed);
+            l.st.lock().options = launcher::menu(&tail).map(|m| m.0).unwrap_or_default();
+            notice("perm", format!("Claude pide permiso en «{}». Decide desde Relevo.", l.title), &mut noticed);
             continue;
         }
         // Esperando tu decisión: no se toca nada hasta que contestes (Claude vuelve a trabajar o cambia su respuesta).
@@ -286,7 +389,7 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
             }
             if let Some(q) = pending_decision(&tail, &screen) {
                 decision_q = Some(q.clone());
-                wait_decision(l, &q, &mut noticed);
+                wait_decision(l, &q, &tail, None, &mut noticed);
             }
             continue;
         }
@@ -325,11 +428,12 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
         }
         last_reply = reply.clone();
         // ¿Pregunta algo? Se decide desde la primera vez qué hacer.
-        let sent = match reply.as_deref().map(classify).unwrap_or(Ask::None) {
+        let full = reply_text(&screen);
+        let sent = match full.as_deref().map(classify).unwrap_or(Ask::None) {
             Ask::Decision => {
                 let q = pending_decision(&tail, &screen).unwrap_or_else(|| util::trim(reply.as_deref().unwrap_or_default(), 200));
                 decision_q = Some(q.clone());
-                wait_decision(l, &q, &mut noticed);
+                wait_decision(l, &q, &tail, full.as_deref(), &mut noticed);
                 continue;
             }
             Ask::Offer => send_reply(l, p.pid, OFFER_REPLY, "Ofreció algo extra: le dije que no hace falta"),
@@ -345,19 +449,24 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
 
 /// Texto de la última respuesta de Claude en pantalla (el bloque que empieza con «●»).
 pub fn reply_signature(screen: &str) -> Option<String> {
+    reply_text(screen).map(|t| util::trim(&util::squash(&t), 400))
+}
+
+/// La última respuesta de Claude completa, con sus saltos de línea (para clasificarla y sacar sus opciones:
+/// la pregunta suele ir al final, después de las opciones).
+pub fn reply_text(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().collect();
     let start = lines.iter().rposition(|l| l.trim_start().starts_with('●'))?;
-    let mut out = String::new();
+    let mut out: Vec<&str> = Vec::new();
     for l in &lines[start..] {
         let t = l.trim();
         if !out.is_empty() && (t.starts_with('✻') || t.starts_with('❯') || t.starts_with('─') || t.starts_with('>')) {
             break;
         }
-        out.push_str(t.trim_start_matches('●'));
-        out.push(' ');
+        out.push(t.trim_start_matches('●').trim());
     }
-    let sig = util::squash(&out);
-    (!sig.is_empty()).then(|| util::trim(&sig, 400))
+    let text = out.join("\n").trim().to_string();
+    (!text.is_empty()).then(|| util::trim(&text, 3000))
 }
 
 /// ¿Son prácticamente la misma respuesta? (iguales, o con casi todas las palabras en común).
@@ -413,6 +522,16 @@ mod tests {
         for r in [super::NUDGE, super::OFFER_REPLY, super::PROCEED_REPLY] {
             assert!(!super::DONE.is_match(r), "no debe parecer el fin");
         }
+        // Alternativas propuestas en el texto, listas para un toque.
+        let sug = super::suggestions("● ¿Qué hago con decimales negativos?\n  1. Lanzar un RangeError (recomendado)\n  2. Devolver el número sin cambios\n¿Cuál prefieres?");
+        assert_eq!(sug, ["Lanzar un RangeError (recomendado)", "Devolver el número sin cambios"]);
+        assert!(super::suggestions("● ¿Sigo?").is_empty());
+        // Respuesta real de Claude: opciones largas y la pregunta al final, lejos del comienzo.
+        let real = "● Ya revisé los dos archivos. math.js solo tiene sumar(a, b) exportada, y math.test.js la prueba con node:test. Antes de\n  escribir código, necesito que elijas cómo tratar los exponentes negativos:\n\n  1. Devolver el recíproco (recomendada): potencia(2, -3) devuelve 0.125, es decir, 1 / 2³. Es la definición matemática\n  estándar y es lo que hace Math.pow en JavaScript. Una función de cálculo general no debería fallar aquí.\n  2. Lanzar un RangeError: potencia(2, -3) lanza un error con un mensaje como \"exponente no puede ser negativo\". Es más\n  restrictiva y útil si el caso de uso solo espera exponentes enteros no negativos.\n  3. Devolver NaN: no lanza error y tampoco da un valor útil. Es fácil pasarla por alto en el código que la llama, así que no\n   la recomiendo.\n\n  Dime qué opción quieres (1, 2 o 3) y escribo la función, su prueba y el commit.\n\n✻ Worked for 21s\n\n──────────\n❯ \n──────────";
+        let full = super::reply_text(real).unwrap();
+        assert_eq!(classify(&full), Ask::Decision, "la pregunta va al final de una respuesta larga");
+        assert_eq!(super::suggestions(&full), ["Devolver el recíproco (recomendada)", "Lanzar un RangeError", "Devolver NaN"]);
+        assert!(super::pending_decision("", real).is_some());
         // Una respuesta normal no.
         assert!(super::pending_decision("", "● Listo: agregué dividir y su prueba; npm test pasa.\n✻ Worked for 3s").is_none());
     }

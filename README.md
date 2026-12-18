@@ -121,9 +121,14 @@ el modo de permisos oficial `--permission-mode auto` y vigila la consola:
 | Claude terminó su turno pero no el trabajo | Le pide continuar, hasta 12 veces. Si responde lo mismo que la vez anterior, se detiene (no insiste). |
 | Claude ofrece algo extra («¿quieres que también…?») | Le responde que no hace falta y que termine lo pedido. |
 | Claude pregunta si sigue con lo pedido, sin nada delicado | Le responde que sí. |
-| **Una decisión tuya**: un menú de opciones, o una pregunta técnica, de costos, de borrar, publicar, producción, credenciales… | **No responde nada.** Marca la sesión «Espera tu decisión», te avisa y sigue solo cuando tú contestas. |
+| **Una decisión tuya**: un menú de opciones, o una pregunta técnica, de costos, de borrar, publicar, producción, credenciales… | **No responde nada.** Marca la sesión «Espera tu decisión», te avisa y sigue cuando contestas. |
+| Un permiso que el modo auto considera delicado | **No lo aprueba.** Te muestra las opciones para que decidas tú. |
+
+**Contesta desde Relevo.** La tarjeta muestra la pregunta de Claude con sus opciones como botones (o un
+campo para escribir, con «Sí, adelante» y «No, déjalo así» a mano). Tu respuesta se escribe en la sesión
+de la PC, sin abrir la app de Claude. Antes de enviarla, Relevo vuelve a leer la pantalla: si el menú
+cambió, no elige nada y te pide actualizar.
 | La cuenta llegó al límite | Espera a que **esa misma cuenta** se reinicie y retoma. |
-| Un permiso que el modo auto considera delicado | **No lo aprueba**: te avisa para que decidas desde la app de Claude o la PC. |
 | Claude responde `[[FIN]]` | Da el trabajo por terminado y te avisa. |
 
 Ante la duda, el piloto trata la pregunta como una decisión tuya. Solo actúa en las sesiones que Relevo

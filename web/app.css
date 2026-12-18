@@ -370,4 +370,25 @@ body.desk .close-btn { display: grid; }
 .qask { margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(255,181,71,.4); background: rgba(255,181,71,.07); }
 .qask-k { font: 700 10px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--amber); }
 .qask p { margin: 4px 0 6px; font-size: 14px; line-height: 1.45; color: var(--text, #EAF6FF); }
-.qask-hint { font-size: 12px; color: var(--faint); }
+
+.qask-opts { display: grid; gap: 8px; margin: 4px 0 8px; }
+.qopt { text-align: left; font: 600 14px var(--display); color: var(--text); padding: 11px 14px; min-height: 44px; border-radius: 12px;
+  border: 1px solid var(--line2); background: var(--panel2); cursor: pointer; }
+.qopt.first { border-color: rgba(56,225,255,.45); }
+.qopt:hover, .qopt:focus-visible { border-color: var(--cyan); box-shadow: var(--glow); outline: none; }
+.qask-input { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; margin: 2px 0 8px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--line2); background: var(--bg2); color: var(--text); font: 14px/1.45 var(--display); }
+.qask-input:focus { outline: none; border-color: var(--cyan); box-shadow: var(--glow); }
+.qask-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.btn-sm.primary-sm { margin-left: auto; border-color: rgba(56,225,255,.6); color: var(--cyan); }
+.pilot .qask { margin-top: 10px; }
+.qopt small { font: 11px var(--mono); color: var(--cyan); }
+.qopt.first::after { content: "RECOMENDADA"; display: block; margin-top: 3px; font: 700 10px var(--mono); letter-spacing: .12em; color: var(--cyan); }
+.qask-full { margin: -2px 0 8px; font-size: 13px; color: var(--dim); }
+.qask-full summary { cursor: pointer; font: 11px var(--mono); color: var(--faint); }
+.qask-full div { white-space: pre-wrap; margin-top: 6px; max-height: 220px; overflow: auto; }
+.qask-send { display: flex; gap: 8px; align-items: flex-end; }
+.qask-send .qask-input { margin: 0; flex: 1; min-height: 46px; }
+.qask-go { flex: none; min-height: 46px; padding: 0 16px; border-radius: 12px; border: 0; cursor: pointer;
+  font: 700 14px var(--display); color: #04060A; background: linear-gradient(90deg, var(--cyan), var(--blue)); }
+.qask-go:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }

@@ -621,6 +621,9 @@ mod tests {
             nudges: 0,
             answers: 0,
             inbox: None,
+            options: Vec::new(),
+            question: None,
+            suggestions: Vec::new(),
         }
     }
 

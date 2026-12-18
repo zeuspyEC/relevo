@@ -29,6 +29,11 @@ pub struct LaunchState {
     pub answers: u32,
     /// Mensaje que el piloto debe escribirle a Claude en cuanto pueda (p. ej. los errores de la verificación).
     pub inbox: Option<String>,
+    /// Opciones del menú que Claude muestra mientras espera tu decisión (para contestarle desde Relevo).
+    pub options: Vec<String>,
+    /// La pregunta completa de Claude y las alternativas que propone en su texto (para responder con un toque).
+    pub question: Option<String>,
+    pub suggestions: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -72,7 +77,8 @@ impl Launch {
             "id": self.id, "sessionId": self.session_id, "title": self.title, "account": self.account_label,
             "status": s.status, "detail": s.detail, "link": s.link, "startedAt": self.started_at.timestamp_millis(),
             "autopilot": s.autopilot, "pilot": s.pilot, "pilotNote": s.pilot_note, "nudges": s.nudges,
-            "maxNudges": pilot::MAX_NUDGES, "isNew": self.is_new,
+            "maxNudges": pilot::MAX_NUDGES, "isNew": self.is_new, "options": s.options, "question": s.question, "suggestions": s.suggestions,
+            "canReply": pilot::can_reply(&s.pilot) && s.status == "remote",
         })
     }
 }
@@ -185,6 +191,9 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
             nudges: 0,
             answers: 0,
             inbox: None,
+            options: Vec::new(),
+            question: None,
+            suggestions: Vec::new(),
         }),
     });
     ALL.lock().insert(l.id.clone(), l.clone());
@@ -366,6 +375,26 @@ fn is_rule(x: &str) -> bool {
 
 pub fn last_line(screen: Option<&str>) -> Option<String> {
     screen?.lines().map(str::trim).filter(|x| x.chars().count() > 3 && !is_rule(x)).last().map(|x| util::trim(x, 160))
+}
+
+/// Menú numerado en pantalla («❯ 1. Sí» / «  2. No»): sus opciones y cuál está marcada.
+pub fn menu(screen: &str) -> Option<(Vec<String>, usize)> {
+    static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?P<sel>[>❯›])?\s*(?P<n>\d+)\.\s+(?P<opt>\S.*?)\s*$").unwrap());
+    // Solo el último bloque de opciones consecutivas (el menú activo, al pie de la pantalla).
+    let mut block: Vec<(bool, u32, String)> = Vec::new();
+    for line in screen.lines() {
+        if let Some(c) = ITEM.captures(line) {
+            let n: u32 = c["n"].parse().ok()?;
+            if n == 1 {
+                block.clear();
+            }
+            if block.last().map(|b| b.1 + 1 == n).unwrap_or(n == 1) {
+                block.push((c.name("sel").is_some(), n, c["opt"].to_string()));
+            }
+        }
+    }
+    let selected = block.iter().position(|b| b.0)?;
+    (block.len() >= 2).then(|| (block.into_iter().map(|b| b.2).collect(), selected))
 }
 
 pub fn question_above(screen: &str, index: usize) -> Option<String> {
@@ -586,6 +615,19 @@ pub mod git {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn menu_options() {
+        let s = "¿Qué base de datos uso?\n❯ 1. PostgreSQL (recomendado)\n  2. SQLite\n  3. Type something.\nEnter to select · ↑/↓ to navigate · Esc to cancel";
+        let (opts, sel) = super::menu(s).unwrap();
+        assert_eq!(opts, ["PostgreSQL (recomendado)", "SQLite", "Type something."]);
+        assert_eq!(sel, 0);
+        let perm = " Do you want to proceed?\n   1. Yes\n ❯ 2. Yes, and don't ask again for git commands\n   3. No, and tell Claude what to do differently (esc)";
+        let (opts, sel) = super::menu(perm).unwrap();
+        assert_eq!((opts.len(), sel), (3, 1));
+        // Una lista numerada en la respuesta de Claude no es un menú (nada marcado).
+        assert!(super::menu("● Pasos:\n 1. Crear la tabla\n 2. Migrar").is_none());
+    }
+
     #[test]
     fn trust_prompt_variants() {
         let new = " Trust this repository?\n\n ❯ No, exit\n   Yes, I trust this repository\n\n enter to confirm · esc to cancel";

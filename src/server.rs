@@ -181,6 +181,7 @@ fn router() -> Router {
         .route("/api/launch/{id}", get(api_launch))
         .route("/api/launch/{id}/retry", post(api_retry))
         .route("/api/launch/{id}/pilot", post(api_pilot))
+        .route("/api/launch/{id}/reply", post(api_reply))
         .route("/api/desk", get(desk_state))
         .route("/api/desk/qr", get(desk_qr))
         .route("/api/desk/{action}", post(desk_action))
@@ -531,6 +532,23 @@ async fn api_retry(UrlPath(id): UrlPath<String>) -> Response {
         }
     })
     .await
+}
+
+/// Contestarle a Claude desde Relevo: una opción del menú en pantalla o un mensaje.
+async fn api_reply(UrlPath(id): UrlPath<String>, bytes: Bytes) -> Response {
+    if demo::on() {
+        return err(StatusCode::FORBIDDEN, "Modo demo: no se escribe en la PC.");
+    }
+    let Some(l) = launcher::get(&id) else { return StatusCode::NOT_FOUND.into_response() };
+    let v = body(&bytes);
+    let option = v.get("option").and_then(Value::as_str).map(str::to_string);
+    let text = v.get("text").and_then(Value::as_str).map(|t| t.chars().take(4000).collect::<String>());
+    let l2 = l.clone();
+    let r = blocking(move || crate::pilot::reply(&l2, option.as_deref(), text.as_deref())).await;
+    match r {
+        Ok(_) => Json(l.dto()).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, e),
+    }
 }
 
 async fn api_pilot(UrlPath(id): UrlPath<String>, bytes: Bytes) -> Response {

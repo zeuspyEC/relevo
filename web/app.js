@@ -154,9 +154,8 @@ function render() {
   renderQueue();
 
   const lw = $('launches-wrap'), ll = $('launches');
-  ll.replaceChildren();
   lw.hidden = state.launches.length === 0;
-  for (const l of state.launches) ll.append(launchCard(l));
+  if (!typingIn(ll)) { ll.replaceChildren(); for (const l of state.launches) ll.append(launchCard(l)); }
 
   renderChats();
 }
@@ -182,16 +181,62 @@ const QSTATUS = {
 const CHECK_ICON = { passed: '✓', failed: '✗', timeout: '⏱', error: '!' };
 function fmtMs(ms) { return ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms / 60000) + ' min'; }
 // Resultado de la verificación: qué se ejecutó, qué pasó y qué falló (con la salida).
-// Lo que Claude te pregunta, a la vista: es lo que necesitas para decidir.
-function decisionBox(t) {
-  const l = t.launch;
-  if (!l || l.pilot !== 'decision' || !l.pilotNote) return null;
-  const m = l.pilotNote.match(/«([\s\S]*)»/);
-  return h('div', { class: 'qask', role: 'status' },
-    h('span', { class: 'qask-k' }, 'Claude pregunta'),
-    h('p', {}, m ? m[1] : l.pilotNote),
-    h('span', { class: 'qask-hint' }, 'Contéstale en la app de Claude; el piloto sigue cuando respondas.'));
+// Lo que Claude te pregunta, a la vista, y la respuesta desde aquí mismo (sin abrir la app de Claude).
+function decisionBox(t) { return t.launch ? replyBox(t.launch) : null; }
+const drafts = {};
+function replyBox(l) {
+  const asks = l.pilot === 'decision' || l.pilot === 'permission' || l.pilot === 'stuck';
+  if (!asks || !l.canReply) return null;
+  const m = (l.pilotNote || '').match(/«([\s\S]*)»/);
+  const full = (l.question || (m ? m[1] : l.pilotNote) || '').replace(/^●\s*/, '');
+  // Pregunta breve: la frase con «?» (o el comienzo); el resto, plegado.
+  // La última pregunta (donde Claude pide la decisión); si no hay «?», su última frase.
+  const sentences = full.replace(/\n\s*\d+[.)]\s[^\n]*/g, ' ').split(/(?<=[.?!])\s+|\n+/).map(x => x.trim()).filter(Boolean);
+  const q = [...sentences].reverse().find(x => x.includes('?')) || sentences[sentences.length - 1] || full;
+  const brief = l.pilot === 'permission' ? 'Claude pide permiso para una acción delicada.' : (q.length > 220 ? q.slice(0, 220) + '…' : q);
+  const opts = l.options || [];
+  const sugg = l.suggestions || [];
+  const parts = [h('span', { class: 'qask-k' }, l.pilot === 'permission' ? 'Claude pide permiso' : 'Claude pregunta'), h('p', {}, brief)];
+  if (full.length > brief.length + 20) parts.push(h('details', { class: 'qask-full' }, h('summary', {}, 'Ver completa'), h('div', {}, full)));
+  // Solo se marca como recomendada la que Claude recomienda de verdad.
+  const best = (list) => list.findIndex(o => /recomend/i.test(o));
+  if (opts.length) {
+    // Menú en pantalla: un toque elige esa opción.
+    const b = best(opts);
+    parts.push(h('div', { class: 'qask-opts' }, opts.map((o, i) => h('button', {
+      class: 'qopt' + (i === b ? ' first' : ''),
+      onclick: () => { if (l.pilot !== 'permission' || confirm('¿Elegir «' + o + '»?')) sendReply(l, { option: o }); },
+    }, o))));
+  } else {
+    // Recomendaciones de Claude (de su propio texto) y, debajo, tu respuesta libre.
+    const list = sugg.length ? sugg : ['Sí, adelante', 'No, déjalo así'];
+    const b = sugg.length ? best(sugg) : -1;
+    parts.push(h('div', { class: 'qask-opts' }, list.map((o, i) => h('button', {
+      class: 'qopt' + (i === b ? ' first' : ''), onclick: () => sendReply(l, { text: o }) }, i === b ? o.replace(/\s*\((recomendad[oa]|recommended)\)/i, '') : o))));
+    const ta = h('textarea', { class: 'qask-input', rows: 2, placeholder: 'O escribe tu respuesta…', 'aria-label': 'Respuesta para Claude', 'data-k': l.id,
+      oninput: (e) => { drafts[l.id] = e.target.value; },
+      onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } } });
+    ta.value = drafts[l.id] || '';
+    const send = () => { const v = (drafts[l.id] || '').trim(); if (v) sendReply(l, { text: v }); else ta.focus(); };
+    parts.push(h('div', { class: 'qask-send' }, ta, h('button', { class: 'qask-go', onclick: send, 'aria-label': 'Enviar respuesta' }, 'Enviar')));
+  }
+  return h('div', { class: 'qask', role: 'group', 'aria-label': 'Responder a Claude' }, parts);
 }
+async function sendReply(l, body) {
+  try {
+    const n = await api('/api/launch/' + l.id + '/reply', { method: 'POST', body });
+    delete drafts[l.id];
+    toast('Respuesta enviada a Claude');
+    const i = state.launches.findIndex(x => x.id === n.id); if (i >= 0) state.launches[i] = n;
+    for (const t of state.queue || []) if (t.launch && t.launch.id === n.id) t.launch = n;
+    const el = document.getElementById('launch-' + n.id); if (el) el.replaceWith(launchCard(n));
+    renderQueue();
+    if (n.autopilot) watchPilot(n.id);
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+}
+// No redibujar mientras escribes una respuesta (se perdería el foco).
+function typingIn(el) { const a = document.activeElement; return !!(el && a && a.classList && a.classList.contains('qask-input') && el.contains(a)); }
+function swap(el, node) { if (!typingIn(el)) el.replaceWith(node); }
 function verifyBox(t) {
   const reps = t.reports || [];
   if (!reps.length) return null;
@@ -218,6 +263,7 @@ function renderQueue() {
   const open = q.filter(t => ['pending', 'running', 'verifying', 'fixing'].includes(t.status)).length;
   $('queue-count').textContent = open ? open + ' activa' + (open === 1 ? '' : 's') : '';
   const box = $('queue');
+  if (typingIn(box)) return;
   // Conserva qué detalles estaban abiertos al refrescar.
   const wasOpen = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.k));
   box.replaceChildren();
@@ -326,7 +372,8 @@ function pilotRow(l) {
       h('span', { class: 'pilot-state' }, PILOT[l.pilot] || l.pilot),
       h('span', { class: 'pilot-count' }, l.nudges ? l.nudges + '/' + l.maxNudges : ''),
       h('button', { class: 'btn-sm', onclick: () => setPilot(l, !l.autopilot) }, l.autopilot ? 'Pausar' : 'Activar')),
-    l.pilotNote ? h('div', { class: 'pilot-note' }, l.pilotNote) : null);
+    l.pilotNote && !replyBox(l) ? h('div', { class: 'pilot-note' }, l.pilotNote) : null,
+    replyBox(l));
 }
 async function setPilot(l, on) {
   try {
@@ -431,7 +478,7 @@ function poll(id) {
       const i = state.launches.findIndex(x => x.id === id);
       if (i >= 0) state.launches[i] = l; else state.launches.unshift(l);
       const el = document.getElementById('launch-' + id);
-      if (el) el.replaceWith(launchCard(l)); else render();
+      if (el) swap(el, launchCard(l)); else render();
       if (l.status === 'remote') {
         toast('Listo: pulsa «Abrir en Claude»');
         if (native && native.vibrate) native.vibrate();
@@ -458,7 +505,7 @@ function watchPilot(id) {
       const i = state.launches.findIndex(x => x.id === id);
       if (i >= 0) state.launches[i] = l;
       const el = document.getElementById('launch-' + id);
-      if (el) el.replaceWith(launchCard(l));
+      if (el) swap(el, launchCard(l));
       if (!l.autopilot || ['done', 'stopped'].includes(l.pilot) || l.status === 'closed') { pilots.delete(id); return; }
     } catch (e) { if (e.message === '401') { pilots.delete(id); return; } }
     setTimeout(tick, 5000);

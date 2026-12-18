@@ -88,7 +88,7 @@ pub fn read_tail(pid: u32, lines: i32) -> Option<String> {
 }
 
 #[derive(Clone, Copy)]
-pub enum Key { Enter, Down }
+pub enum Key { Enter, Down, Up }
 
 fn key_pair(vk: u16, ch: u16) -> [INPUT_RECORD; 2] {
     let rec = |down: bool| INPUT_RECORD {
@@ -125,7 +125,8 @@ fn write(pid: u32, records: &[INPUT_RECORD], per: usize, pause_ms: u64) -> bool 
 }
 
 pub fn send_keys(pid: u32, keys: &[Key]) -> bool {
-    let recs: Vec<INPUT_RECORD> = keys.iter().flat_map(|k| match k { Key::Enter => key_pair(0x0D, 13), Key::Down => key_pair(0x28, 0) }).collect();
+    let recs: Vec<INPUT_RECORD> =
+        keys.iter().flat_map(|k| match k { Key::Enter => key_pair(0x0D, 13), Key::Down => key_pair(0x28, 0), Key::Up => key_pair(0x26, 0) }).collect();
     write(pid, &recs, 2, 120)
 }
 

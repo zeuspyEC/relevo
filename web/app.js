@@ -5,6 +5,7 @@ const KEY = 'relevo.key';
 const OLD_KEY = 'claudeRemoto.key';
 const $ = (id) => document.getElementById(id);
 const native = window.RelevoNative || null;          // puente de la app Android, si existe
+const deskBridge = window.ipc && window.ipc.postMessage ? window.ipc : null; // panel de la bandeja (WebView2)
 const inApp = !!native || /RelevoApp/.test(navigator.userAgent);
 const ACCENTS = ['#38E1FF', '#7C8CFF', '#EAF6FF', '#FFB547'];
 const PAGE = 25;
@@ -130,7 +131,9 @@ function render() {
   $('pair').hidden = true; $('main').hidden = false;
   setPc(state.pc + ' · en línea', 'on');
   $('error').hidden = !state.error; $('error').textContent = state.error || '';
-  $('get-app').hidden = inApp || !state.apk;
+  $('get-app').hidden = inApp || !state.apk || state.desk;
+  document.body.classList.toggle('desk', !!state.desk);
+  if (state.desk) loadDesk(); else $('desk-wrap').hidden = true;
 
   const acc = $('accounts'); acc.replaceChildren();
   for (const a of state.accounts) {
@@ -245,6 +248,7 @@ async function retry(l) {
 
 function openExternal(e, url) {
   if (native && native.open) { e.preventDefault(); native.open(url); }
+  else if (deskBridge) { e.preventDefault(); deskBridge.postMessage('open:' + url); }
 }
 
 async function copy(text) {
@@ -383,6 +387,75 @@ async function load() {
   } finally { btn.classList.remove('spin'); }
 }
 
+// ── Esta PC (solo en el panel del escritorio: la API responde únicamente a la propia PC)
+let desk = null;
+function sw(on, label, fn) {
+  return h('button', { class: 'switch' + (on ? ' on' : ''), role: 'switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': label, onclick: fn });
+}
+async function loadDesk() {
+  try { desk = await api('/api/desk'); renderDesk(); } catch { /* sin panel de escritorio */ }
+}
+async function deskDo(action, body) {
+  try {
+    const r = await api('/api/desk/' + action, { method: 'POST', body: body || {} });
+    if (r.token) { localStorage.setItem(KEY, r.token); desk = r.desk; } else desk = r;
+    renderDesk();
+    return r;
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Relevo no responde' : e.message); }
+}
+function renderDesk() {
+  if (!desk) return;
+  $('desk-wrap').hidden = false;
+  const notice = $('desk-notice'); notice.replaceChildren();
+  const missing = desk.meters.filter(m => !m.connected);
+  if (desk.message) notice.append(h('div', { class: 'notice' }, h('span', { class: 'grow' }, desk.message),
+    h('button', { 'aria-label': 'Descartar', onclick: () => deskDo('dismiss') }, '×')));
+  else if (missing.length && !desk.demo) notice.append(h('div', { class: 'notice' },
+    h('span', { class: 'grow' }, 'Conecta el medidor para ver el consumo de ' + missing.map(m => short(m.label)).join(' y ') + '.'),
+    h('button', { class: 'btn-sm', onclick: () => deskDo('meter', { on: true }) }, 'Conectar')));
+
+  const r = desk.remote;
+  const remoteText = !r.on ? 'Apagado: el celular no puede entrar.'
+    : r.url ? 'Activo en ' + r.url.replace('http://', '') + ' (Tailscale)'
+    : (r.error || 'Esperando a Tailscale…');
+  const metersOk = desk.meters.length > 0 && desk.meters.every(m => m.connected);
+  const box = $('desk'); box.replaceChildren(
+    h('div', { class: 'desk-card' },
+      h('div', { class: 'row-set' },
+        h('div', { class: 'grow' }, h('div', { class: 't' }, 'Vigilar consumo'), h('div', { class: 'd' }, 'Avisa al ' + desk.alertPercent + '% y al llegar al límite')),
+        sw(desk.enabled, 'Vigilar consumo', () => deskDo('watch', { on: !desk.enabled }))),
+      h('div', { class: 'row-set' },
+        h('div', { class: 'grow' }, h('div', { class: 't' }, 'Acceso desde el celular'), h('div', { class: 'd' + (r.on && !r.url ? ' bad' : r.url ? ' ok' : '') }, remoteText)),
+        sw(r.on, 'Acceso desde el celular', () => deskDo('remote', { on: !r.on }))),
+      r.on ? h('div', { class: 'btn-row' },
+        h('button', { class: 'btn-sm', disabled: !r.url, onclick: showQr }, 'Mostrar QR'),
+        h('button', { class: 'btn-sm', onclick: () => { if (confirm('¿Crear una clave nueva? Los celulares emparejados tendrán que escanear el QR otra vez.')) deskDo('newkey'); } }, 'Nueva clave')) : null,
+      h('div', { class: 'row-set' },
+        h('div', { class: 'grow' }, h('div', { class: 't' }, 'Medidor de consumo'),
+          h('div', { class: 'd' + (metersOk ? ' ok' : ' bad') }, desk.meters.length === 0 ? 'Sin cuentas todavía' :
+            desk.meters.map(m => short(m.label) + (m.connected ? ' ✓' : ' ✗')).join(' · '))),
+        h('button', { class: 'btn-sm', onclick: () => deskDo('meter', { on: !metersOk }) }, metersOk ? 'Desconectar' : 'Conectar')),
+      h('div', { class: 'row-set' },
+        h('div', { class: 'grow' }, h('div', { class: 't' }, 'Iniciar con Windows'), h('div', { class: 'd' }, 'Y reabrir Relevo si se cierra')),
+        sw(desk.autostart, 'Iniciar con Windows', () => deskDo('autostart', { on: !desk.autostart })))),
+    h('div', { class: 'desk-foot' },
+      h('span', { class: 'grow' }, 'Relevo ' + desk.version + ' · hecho en Rust'),
+      h('button', { class: 'btn-sm', onclick: () => deskDo('log') }, 'Registro'),
+      h('button', { class: 'btn-sm', onclick: () => { if (confirm('¿Cerrar Relevo? El celular dejará de tener acceso.')) deskDo('exit'); } }, 'Salir')));
+}
+async function showQr() {
+  try {
+    const q = await api('/api/desk/qr');
+    $('qr-box').innerHTML = q.svg;
+    $('qr-url').textContent = q.url + '/relevo.apk';
+    $('qr-sheet').hidden = false;
+  } catch (e) { if (e.message !== '401') toast(e.message); }
+}
+$('qr-close').addEventListener('click', () => { $('qr-sheet').hidden = true; });
+$('qr-sheet').addEventListener('click', (e) => { if (e.target === $('qr-sheet')) $('qr-sheet').hidden = true; });
+$('close-panel').addEventListener('click', () => { if (deskBridge) deskBridge.postMessage('hide'); });
+window.addEventListener('scroll', () => { document.querySelector('.top').classList.toggle('scrolled', window.scrollY > 4); }, { passive: true });
+
 // ── Nuevo chat
 let newAccount = null, newModel = '';
 const NEW_FOLDER = '__new__';
@@ -461,7 +534,13 @@ $('search').addEventListener('input', () => { shown = PAGE; if (state) renderCha
 $('sheet-cancel').addEventListener('click', closeSheet);
 $('sheet-go').addEventListener('click', startRemote);
 $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
-document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('sheet').hidden) closeSheet(); $('new-sheet').hidden = true; });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const open = ['sheet', 'new-sheet', 'qr-sheet'].some(id => !$(id).hidden);
+  if (!$('sheet').hidden) closeSheet();
+  $('new-sheet').hidden = true; $('qr-sheet').hidden = true;
+  if (!open && deskBridge) deskBridge.postMessage('hide');
+});
 $('pair-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const v = $('pair-key').value.trim();

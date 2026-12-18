@@ -40,7 +40,9 @@ main { padding: 0 14px; }
 
 /* ── Cabecera */
 .top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between;
-  padding: 14px 16px 12px; background: linear-gradient(var(--bg) 72%, rgba(4,6,10,0)); }
+  padding: 14px 16px 12px; background: rgba(4,6,10,.985); border-bottom: 1px solid transparent;
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); transition: border-color .2s; }
+.top.scrolled { border-bottom-color: var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.45); }
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .mark { width: 40px; height: 40px; flex: none; filter: drop-shadow(0 0 8px rgba(56,225,255,.55)); }
 .m1 { fill: var(--cyan); } .m2 { fill: var(--blue); } .m3 { fill: var(--red); }
@@ -251,3 +253,37 @@ select.field { appearance: none; background-image: linear-gradient(45deg, transp
 .chip { min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line2); background: var(--panel);
   font: 700 12px var(--mono); letter-spacing: .06em; color: var(--dim); }
 .chip.sel { border-color: var(--cyan); color: var(--cyan); box-shadow: var(--glow); }
+
+/* ── Esta PC (solo en el panel del escritorio) */
+.desk-card { border: 1px solid var(--line); background: var(--panel); border-radius: var(--r); padding: 4px 14px; margin-bottom: 14px; }
+.row-set { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.row-set:last-child { border-bottom: 0; }
+.row-set .grow { flex: 1; min-width: 0; }
+.row-set .t { font-weight: 700; }
+.row-set .d { font: 12px var(--mono); color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; }
+.row-set .d.bad { color: #FF9AAE; }
+.row-set .d.ok { color: var(--cyan); }
+.switch { flex: none; width: 46px; height: 26px; border-radius: 13px; border: 1px solid var(--line2); background: var(--panel2); position: relative; padding: 0; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--faint); transition: transform .18s, background .18s; }
+.switch.on { background: linear-gradient(90deg, var(--blue), var(--cyan)); border-color: transparent; box-shadow: 0 0 14px rgba(56,225,255,.35); }
+.switch.on::after { transform: translateX(20px); background: #fff; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 0 12px; }
+.desk-foot { display: flex; align-items: center; gap: 8px; margin: 4px 2px 18px; font: 11px var(--mono); color: var(--faint); }
+.desk-foot .grow { flex: 1; }
+.notice { display: flex; gap: 10px; align-items: flex-start; border: 1px solid rgba(56,225,255,.35); background: rgba(56,225,255,.07);
+  color: var(--text); border-radius: 14px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+.notice .grow { flex: 1; }
+.notice button { background: none; border: 0; color: var(--dim); font-size: 18px; line-height: 1; padding: 0 2px; }
+.qr-box { display: grid; place-items: center; padding: 6px 0 4px; }
+.qr-box svg { width: 240px; height: 240px; border-radius: 14px; box-shadow: 0 0 0 1px rgba(56,225,255,.4), 0 0 28px rgba(56,225,255,.25); }
+.qr-url { text-align: center; font: 12px var(--mono); color: var(--dim); margin: 10px 0 4px; overflow-wrap: anywhere; }
+body.desk { max-width: none; }
+body.desk .get-app { display: none !important; }
+.close-btn { display: none; }
+body.desk .close-btn { display: grid; }
+
+/* Barra de desplazamiento oscura (panel de escritorio) */
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--faint); }

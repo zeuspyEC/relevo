@@ -25,9 +25,14 @@
         <p id="pc" class="pc"><span class="led"></span><span id="pc-text">Conectando…</span></p>
       </div>
     </div>
-    <button id="refresh" class="icon-btn" aria-label="Actualizar">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
-    </button>
+    <div style="display:flex;gap:8px">
+      <button id="refresh" class="icon-btn" aria-label="Actualizar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
+      </button>
+      <button id="close-panel" class="icon-btn close-btn" aria-label="Cerrar panel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
   </header>
 
   <main id="app">
@@ -56,6 +61,7 @@
         <span class="go">Instalar</span>
       </a>
 
+      <div id="desk-notice"></div>
       <div class="label"><span>Cuentas</span><span class="rule"></span></div>
       <div id="accounts"></div>
 
@@ -70,6 +76,11 @@
         <input id="search" type="search" placeholder="Buscar por título o carpeta" aria-label="Buscar conversaciones">
       </div>
       <div id="chats"></div>
+
+      <div id="desk-wrap" hidden>
+        <div class="label"><span>Esta PC</span><span class="rule"></span></div>
+        <div id="desk"></div>
+      </div>
     </section>
   </main>
 
@@ -97,6 +108,18 @@
         <button id="sheet-cancel" class="ghost">Cancelar</button>
         <button id="sheet-go" class="primary">Iniciar en la PC</button>
       </div>
+    </div>
+  </div>
+
+  <div id="qr-sheet" class="sheet" hidden>
+    <div class="sheet-body" role="dialog" aria-modal="true" aria-labelledby="qr-title">
+      <div class="grabber"></div>
+      <p class="eyebrow">Emparejar celular</p>
+      <h2 id="qr-title">Escanéalo con la app Relevo</h2>
+      <div id="qr-box" class="qr-box"></div>
+      <p id="qr-url" class="qr-url"></p>
+      <p class="muted">En el celular: instala la app desde la dirección de arriba (con Tailscale activo), ábrela y pulsa <b>Escanear QR de la PC</b>. Solo se hace una vez.</p>
+      <div class="row"><button id="qr-close" class="primary">Listo</button></div>
     </div>
   </div>
 

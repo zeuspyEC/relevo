@@ -1,0 +1,6 @@
+# GitHub: la barra de lenguajes cuenta solo el código de Relevo (Rust).
+# La interfaz web que sirve el programa y el contenedor Android no se cuentan.
+web/** linguist-documentation
+android/** linguist-vendored
+*.ps1 linguist-vendored
+docs/** linguist-documentation

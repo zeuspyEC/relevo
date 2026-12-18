@@ -8,7 +8,8 @@ la conversación que elijas en tu PC con **Remote Control** activado. Desde casa
 
 ![Portada](docs/portada.png)
 
-![.NET 10](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)
+![Rust](https://img.shields.io/badge/hecho%20en-Rust-CE422B?logo=rust)
+![Tamaño](https://img.shields.io/badge/ejecutable-3%20MB%2C%20sin%20runtime-38E1FF)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows)
 ![Tailscale](https://img.shields.io/badge/acceso%20remoto-Tailscale-242424?logo=tailscale)
 ![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)
@@ -119,7 +120,9 @@ El piloto nunca cambia de cuenta por su cuenta.
 
 ## Requisitos
 
-- Windows 10 u 11, con el [SDK de .NET 10](https://dotnet.microsoft.com/download) para compilar.
+- Windows 10 u 11 con [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (viene con Windows 11 y Edge).
+- Para compilar: [Rust](https://rustup.rs) estable. Sin Visual Studio sirve [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)
+  con el destino `x86_64-pc-windows-gnullvm` (define `$env:LLVM_MINGW`); `build.ps1` lo detecta solo.
 - [Claude Code](https://code.claude.com) con un plan que incluya Remote Control (Pro, Max, Team o Enterprise).
 - [Orca](https://github.com/stablyai/orca), si usas más de una cuenta (es de donde se leen las cuentas).
 - [Tailscale](https://tailscale.com) en la PC y en el celular, con la misma cuenta, para usarlo fuera de casa.
@@ -129,13 +132,17 @@ El piloto nunca cambia de cuenta por su cuenta.
 ```powershell
 git clone https://github.com/<tu-usuario>/relevo.git
 cd relevo
-powershell -ExecutionPolicy Bypass -File build.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1 -Test   # pruebas + compilación en modo release
 .\dist\Relevo.exe
 ```
 
-1. Haz clic en el ícono de la bandeja → **Conectar medidor de consumo**.
+El resultado son dos ejecutables nativos, sin instalar ningún runtime: `Relevo.exe` (bandeja, panel y
+servidor) y `Relevo.Medidor.exe` (medidor), más el cargador `WebView2Loader.dll` de Microsoft.
+
+1. Haz clic en el ícono de la bandeja: se abre el panel. Al final, en **Esta PC**, pulsa **Conectar** en
+   el medidor de consumo.
 2. Activa **Iniciar con Windows**.
-3. En **Celular**, activa el interruptor y pulsa **Mostrar QR**.
+3. Activa **Acceso desde el celular** y pulsa **Mostrar QR**.
 4. En el celular (con Tailscale conectado), escanea el QR con la cámara y toca **Instalar** para bajar
    la app Android desde tu propia PC. Ábrela, pulsa **Escanear QR de la PC** y listo: queda emparejada.
 
@@ -184,18 +191,27 @@ La primera vez, Windows puede pedir permiso de firewall para que el celular lleg
 
 ## Estructura
 
+Todo el lado de la PC está escrito en **Rust**: un solo proceso con la bandeja nativa de Win32, el
+panel (WebView2 con [wry](https://github.com/tauri-apps/wry)) y el servidor HTTP
+([axum](https://github.com/tokio-rs/axum) + tokio). La interfaz web es la misma para la PC y el celular.
+
 ```
 src/
-├─ App/            Bandeja (WinForms) + servidor (Kestrel) + app web embebida
-│  ├─ TrayApp.cs   Ícono, avisos, acciones
-│  ├─ PanelForm.cs Panel emergente
-│  ├─ Launcher.cs  Abre y vigila la consola de Claude Code; piloto automático
-│  ├─ Remote.cs    API para el celular
-│  ├─ Chats.cs     Catálogo de conversaciones
-│  └─ web/         App web (HTML/CSS/JS sin dependencias)
-├─ Tap/            Medidor que se engancha al statusLine
+├─ main.rs         Arranque: una sola instancia, --show / --quiet / --demo
+├─ tray.rs         Ícono de la bandeja, menú, avisos y panel (WebView2)
+├─ icon.rs         Dibuja el ícono: anillo de consumo + logo, con suavizado
+├─ server.rs       API para el celular y el panel (axum); clave, límites de intentos, cabeceras
+├─ state.rs        Estado global, vigilancia cada 15 s, avisos de consumo
+├─ launcher.rs     Abre y vigila la consola de Claude Code; worktrees de git
+├─ pilot.rs        Piloto automático
+├─ console.rs      Lee y escribe en consolas de Windows (AttachConsole)
+├─ chats.rs        Catálogo de conversaciones
+├─ orca.rs         Cuentas de Orca (CLI)
+├─ meter.rs        Conecta el medidor al statusLine de cada cuenta
+├─ usage.rs · settings.rs · paths.rs · system.rs · util.rs · demo.rs
+└─ bin/relevo-medidor.rs   Medidor que se engancha al statusLine
+web/               Interfaz (HTML/CSS/JS sin dependencias), incluida en el ejecutable
 android/           App Android (escáner QR + WebView)
-└─ Shared/         Rutas compartidas
 ```
 
 ---

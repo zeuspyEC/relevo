@@ -1,0 +1,617 @@
+//! Abre Claude Code con Remote Control en una consola visible de la PC y la vigila: detecta el
+//! enlace de Remote Control y responde a los avisos de Claude Code según reglas seguras.
+
+use crate::console::{self, ConsoleProcess, Key};
+use crate::orca::{self, Account};
+use crate::{demo, paths, pilot, util};
+use chrono::{DateTime, Local};
+use parking_lot::Mutex;
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Estado cambiante de un lanzamiento (lo leen el servidor y el piloto).
+#[derive(Clone, Debug)]
+pub struct LaunchState {
+    pub pid: u32,
+    /// starting · copy-needed · trust-needed · copying · ready · remote · closed · error
+    pub status: String,
+    pub link: Option<String>,
+    pub detail: Option<String>,
+    pub autopilot: bool,
+    /// off · waiting · working · nudged · question · permission · limit · done · stuck · stopped
+    pub pilot: String,
+    pub pilot_note: Option<String>,
+    pub nudges: u32,
+    pub answers: u32,
+}
+
+#[derive(Debug)]
+pub struct Launch {
+    pub id: String,
+    pub session_id: String,
+    pub account_id: String,
+    pub account_label: String,
+    pub title: String,
+    pub started_at: DateTime<Local>,
+    pub allow_copy: bool,
+    pub allow_trust: bool,
+    pub config_dir: String,
+    pub is_new: bool,
+    pub cwd: Option<String>,
+    pub prompt: Option<String>,
+    pub model: Option<String>,
+    pub branch: Option<String>,
+    pub st: Mutex<LaunchState>,
+}
+
+impl Launch {
+    pub fn set(&self, status: Option<&str>, detail: Option<Option<String>>) {
+        let mut s = self.st.lock();
+        if let Some(x) = status {
+            s.status = x.into();
+        }
+        if let Some(d) = detail {
+            s.detail = d;
+        }
+    }
+    pub fn status(&self) -> String {
+        self.st.lock().status.clone()
+    }
+
+    pub fn dto(&self) -> Value {
+        let s = self.st.lock().clone();
+        json!({
+            "id": self.id, "sessionId": self.session_id, "title": self.title, "account": self.account_label,
+            "status": s.status, "detail": s.detail, "link": s.link, "startedAt": self.started_at.timestamp_millis(),
+            "autopilot": s.autopilot, "pilot": s.pilot, "pilotNote": s.pilot_note, "nudges": s.nudges,
+            "maxNudges": pilot::MAX_NUDGES, "isNew": self.is_new,
+        })
+    }
+}
+
+static ALL: LazyLock<Mutex<HashMap<String, Arc<Launch>>>> = LazyLock::new(Default::default);
+
+type Notifier = Box<dyn Fn(&str, &str) + Send + Sync>;
+/// Avisos (título, texto) del piloto o del lanzador para mostrarlos en la bandeja.
+static NOTIFIER: OnceLock<Notifier> = OnceLock::new();
+pub fn set_notifier(f: impl Fn(&str, &str) + Send + Sync + 'static) {
+    let _ = NOTIFIER.set(Box::new(f));
+}
+pub fn notify(title: &str, text: &str) {
+    if let Some(f) = NOTIFIER.get() {
+        f(title, text);
+    }
+}
+
+pub fn recent() -> Vec<Arc<Launch>> {
+    let mut all = ALL.lock();
+    let now = Local::now();
+    all.retain(|_, l| now - l.started_at < chrono::Duration::hours(24));
+    let mut v: Vec<_> = all.values().filter(|l| now - l.started_at < chrono::Duration::hours(6)).cloned().collect();
+    v.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    v
+}
+
+pub fn get(id: &str) -> Option<Arc<Launch>> {
+    ALL.lock().get(id).cloned()
+}
+
+static SAFE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9-]{8,80}$").unwrap());
+static SAFE_BRANCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,59}$").unwrap());
+pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+
+fn safe_label(a: &Account) -> String {
+    a.label().chars().filter(|c| c.is_alphanumeric() || "@.-_".contains(*c)).collect()
+}
+
+struct Spec {
+    account: Account,
+    session_id: String,
+    title: String,
+    dir: String,
+    args: String,
+    allow_copy: bool,
+    allow_trust: bool,
+    autopilot: bool,
+    is_new: bool,
+    repo: Option<String>,
+    prompt: Option<String>,
+    model: Option<String>,
+    branch: Option<String>,
+}
+
+fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
+    let cmdline = format!("cmd.exe /k title Claude - {} & claude {}", safe_label(&spec.account), spec.args);
+    // Cada cuenta usa su carpeta de configuración; la del sistema, la predeterminada (~/.claude).
+    let cfg = if spec.account.is_system { None } else { Some(spec.account.config_dir.as_str()) };
+    let proc = console::spawn_visible(&cmdline, &spec.dir, &[("CLAUDE_CONFIG_DIR", cfg)])?;
+    let l = Arc::new(Launch {
+        id: util::random_hex(6),
+        session_id: spec.session_id,
+        account_id: spec.account.id.clone(),
+        account_label: spec.account.label(),
+        title: spec.title,
+        started_at: Local::now(),
+        allow_copy: spec.allow_copy,
+        allow_trust: spec.allow_trust,
+        config_dir: spec.account.config_dir.clone(),
+        is_new: spec.is_new,
+        cwd: spec.repo,
+        prompt: spec.prompt.clone(),
+        model: spec.model,
+        branch: spec.branch,
+        st: Mutex::new(LaunchState {
+            pid: proc.pid,
+            status: "starting".into(),
+            link: None,
+            detail: None,
+            autopilot: spec.autopilot,
+            pilot: if spec.autopilot { "waiting".into() } else { "off".into() },
+            pilot_note: None,
+            nudges: 0,
+            answers: 0,
+        }),
+    });
+    ALL.lock().insert(l.id.clone(), l.clone());
+    paths::log(format!(
+        "lanzamiento {}: {} con {} en {} (copia={}, confianza={}, piloto={}) pid={}",
+        l.id,
+        if l.is_new { "chat nuevo".to_string() } else { format!("retomar {}", l.session_id) },
+        spec.account.id,
+        spec.dir,
+        l.allow_copy,
+        l.allow_trust,
+        spec.autopilot,
+        proc.pid
+    ));
+    let worker = l.clone();
+    let prompt = spec.prompt.unwrap_or_default();
+    std::thread::Builder::new()
+        .name(format!("relevo-{}", l.id))
+        .spawn(move || {
+            watch(&worker, &proc);
+            if worker.status() != "remote" {
+                return;
+            }
+            if !prompt.is_empty() {
+                std::thread::sleep(Duration::from_millis(1500));
+                console::send_text(proc.pid, &prompt);
+                std::thread::sleep(Duration::from_millis(500));
+                console::send_keys(proc.pid, &[Key::Enter]);
+                worker.set(None, Some(Some("Primer mensaje enviado. Sigue desde la app de Claude.".into())));
+            }
+            pilot::run(&worker, &proc);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(l)
+}
+
+fn home_dir() -> String {
+    paths::home().to_string_lossy().into_owned()
+}
+
+/// Retoma `session_id` con la cuenta indicada.
+pub fn start(
+    account: &Account,
+    session_id: &str,
+    cwd: Option<&str>,
+    title: &str,
+    allow_copy: bool,
+    allow_trust: bool,
+    autopilot: bool,
+) -> Result<Arc<Launch>, String> {
+    if demo::on() {
+        return Err("Modo demo: las conversaciones son de ejemplo y no se pueden abrir.".into());
+    }
+    if !SAFE_ID.is_match(session_id) {
+        return Err("ID de sesión no válido.".into());
+    }
+    let dir = cwd.filter(|d| Path::new(d).is_dir()).map(str::to_string).unwrap_or_else(home_dir);
+    launch(Spec {
+        account: account.clone(),
+        session_id: session_id.into(),
+        title: title.into(),
+        dir,
+        args: format!("--resume {session_id} --remote-control{}", if autopilot { " --permission-mode auto" } else { "" }),
+        allow_copy,
+        allow_trust,
+        autopilot,
+        is_new: false,
+        repo: cwd.map(str::to_string),
+        prompt: None,
+        model: None,
+        branch: None,
+    })
+}
+
+pub fn is_git_repo(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+/// Chat nuevo en `dir` (opcional: modelo, rama en un worktree aparte, primer mensaje y piloto).
+pub fn start_new(
+    account: &Account,
+    dir: &str,
+    prompt: &str,
+    autopilot: bool,
+    model: Option<&str>,
+    branch: Option<&str>,
+) -> Result<Arc<Launch>, String> {
+    if demo::on() {
+        return Err("Modo demo: no se pueden abrir chats.".into());
+    }
+    if !Path::new(dir).is_dir() {
+        return Err("La carpeta no existe en la PC.".into());
+    }
+    let model = model.map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty());
+    if let Some(m) = &model {
+        if !MODELS.contains(&m.as_str()) {
+            return Err("Modelo no válido.".into());
+        }
+    }
+    let branch = branch.map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+    if let Some(b) = &branch {
+        if !SAFE_BRANCH.is_match(b) || b.contains("..") {
+            return Err("Nombre de rama no válido (letras, números, . _ / -).".into());
+        }
+        if !is_git_repo(Path::new(dir)) {
+            return Err("Esa carpeta no es un repositorio git: deja la rama vacía.".into());
+        }
+    }
+    // Una sola línea: un salto de línea enviaría el mensaje a medias.
+    let prompt = util::trim(&util::squash(prompt), 4000);
+    let work_dir = match &branch {
+        Some(b) => git::ensure_worktree(dir, b)?,
+        None => dir.to_string(),
+    };
+    let folder = Path::new(dir.trim_end_matches(['\\', '/']))
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let title = if prompt.is_empty() { format!("Chat nuevo en {folder}") } else { util::trim(&prompt, 80) };
+    let mut args = String::from("--remote-control");
+    if autopilot {
+        args.push_str(" --permission-mode auto");
+    }
+    if let Some(m) = &model {
+        args.push_str(&format!(" --model {m}"));
+    }
+    launch(Spec {
+        account: account.clone(),
+        session_id: "nuevo".into(),
+        title,
+        dir: work_dir,
+        args,
+        allow_copy: false,
+        allow_trust: true,
+        autopilot,
+        is_new: true,
+        repo: Some(dir.into()),
+        prompt: Some(prompt),
+        model,
+        branch,
+    })
+}
+
+/// Vuelve a intentar un lanzamiento con los mismos datos.
+pub fn retry(old: &Launch, account: &Account, cwd: Option<&str>) -> Result<Arc<Launch>, String> {
+    let s = old.st.lock().clone();
+    let auto = s.autopilot || s.pilot != "off";
+    if old.is_new {
+        start_new(
+            account,
+            old.cwd.as_deref().or(cwd).unwrap_or_default(),
+            old.prompt.as_deref().unwrap_or(""),
+            auto,
+            old.model.as_deref(),
+            old.branch.as_deref(),
+        )
+    } else {
+        start(account, &old.session_id, cwd.or(old.cwd.as_deref()), &old.title, old.allow_copy, old.allow_trust, auto)
+    }
+}
+
+// ───────────── Vigilancia de la consola ─────────────
+
+pub static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https://claude\.ai/code/session_[A-Za-z0-9_-]+").unwrap());
+static COPY_SELECTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[>❯›]\s*Copy to .+ and continue").unwrap());
+static UI_READY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Claude Code v\d|mode on|for shortcuts|/rc active").unwrap());
+static TRUST_NO_SELECTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[>❯›]\s*No, exit").unwrap());
+pub static SELECTED_OPTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*[>❯›]\s*(?:\d+\.\s*)?(?P<opt>\S.*)$").unwrap());
+pub static MENU_HINT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Enter to (confirm|select|continue)|to navigate|Esc to (cancel|exit)").unwrap());
+pub static UNSAFE_CHOICE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(exit|cancel|no|quit|abort|delete|discard|skip|salir|cancelar)\b").unwrap());
+pub static SHELL_PROMPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z]:\\[^>]*>\s*$").unwrap());
+
+fn is_rule(x: &str) -> bool {
+    x.chars().all(|c| "─━-═│ ".contains(c))
+}
+
+pub fn last_line(screen: Option<&str>) -> Option<String> {
+    screen?.lines().map(str::trim).filter(|x| x.chars().count() > 3 && !is_rule(x)).last().map(|x| util::trim(x, 160))
+}
+
+pub fn question_above(screen: &str, index: usize) -> Option<String> {
+    let before: Vec<&str> = screen[..index].lines().map(str::trim).filter(|x| x.chars().count() > 3 && !is_rule(x)).collect();
+    before.iter().rev().find(|x| x.ends_with('?') || x.ends_with(':')).or(before.last()).map(|x| x.to_string())
+}
+
+fn log_screen(l: &Launch, screen: Option<&str>) {
+    let Some(s) = screen else { return };
+    let lines: Vec<&str> = s.lines().map(str::trim_end).filter(|x| !x.is_empty()).collect();
+    let tail = &lines[lines.len().saturating_sub(15)..];
+    paths::log(format!("lanzamiento {} ({}): últimas líneas de la consola:\n    {}", l.id, l.status(), tail.join("\n    ")));
+}
+
+fn send_line(pid: u32, text: &str) {
+    console::send_text(pid, text);
+    std::thread::sleep(Duration::from_millis(400));
+    console::send_keys(pid, &[Key::Enter]);
+}
+
+/// Vigila la consola hasta tener el enlace de Remote Control. Reglas para que nada lo trabe:
+/// - Avisos conocidos (otra cuenta, confiar en la carpeta): se responden solo si se autorizaron.
+/// - Cualquier otro menú: si la opción marcada es segura se confirma; si es «salir», «cancelar», «no»…
+///   se deja quieto y se muestra la pregunta en el celular.
+/// - Si Claude Code se cierra (vuelve el símbolo de cmd) o la consola se cierra, se informa la causa.
+/// - El plazo se alarga mientras la pantalla cambie: falla tras 4 min sin cambios o 15 min en total.
+fn watch(l: &Launch, p: &ConsoleProcess) {
+    let started = Instant::now();
+    let mut last_change = Instant::now();
+    let mut last_screen: Option<String> = None;
+    let (mut copy_answered, mut trust_answered, mut asked_link, mut asked_again, mut saw_claude) = (false, false, false, false, false);
+    let (mut trust_at, mut trust_tries) = (Instant::now(), 0u32);
+    let mut answered: HashSet<String> = HashSet::new();
+    let mut quiet_since: Option<Instant> = None;
+
+    while started.elapsed() < Duration::from_secs(15 * 60) && last_change.elapsed() < Duration::from_secs(4 * 60) {
+        std::thread::sleep(Duration::from_secs(1));
+        if p.exited() {
+            let detail = match last_line(last_screen.as_deref()) {
+                Some(x) => format!("La consola se cerró. Última línea: «{x}»"),
+                None => "La consola se cerró.".into(),
+            };
+            l.set(Some("closed"), Some(Some(detail)));
+            log_screen(l, last_screen.as_deref());
+            return;
+        }
+        let Some(text) = console::read_tail(p.pid, 70) else { continue };
+        if last_screen.as_deref() != Some(text.as_str()) {
+            last_screen = Some(text.clone());
+            last_change = Instant::now();
+        }
+
+        if let Some(m) = LINK.find_iter(&text).last() {
+            let mut s = l.st.lock();
+            s.link = Some(m.as_str().to_string());
+            s.status = "remote".into();
+            s.detail = None;
+            return;
+        }
+
+        if UI_READY.is_match(&text) || text.to_lowercase().contains("claude") {
+            saw_claude = true;
+        }
+        let tail: Vec<&str> = text.lines().map(str::trim_end).filter(|x| !x.is_empty()).collect();
+        if saw_claude && started.elapsed() > Duration::from_secs(8) && tail.last().is_some_and(|x| SHELL_PROMPT.is_match(x)) {
+            let cause = tail[..tail.len() - 1].iter().rev().find(|x| !SHELL_PROMPT.is_match(x));
+            let detail = match cause {
+                Some(c) => format!("Claude Code se cerró: «{}»", util::trim(c.trim(), 160)),
+                None => "Claude Code se cerró.".into(),
+            };
+            l.set(Some("error"), Some(Some(detail)));
+            log_screen(l, Some(&text));
+            return;
+        }
+
+        let mut dialog = false;
+        if text.contains("This session belongs to another account") {
+            dialog = true;
+            if l.allow_copy && !copy_answered && COPY_SELECTED.is_match(&text) {
+                copy_answered = true;
+                l.set(
+                    Some("copying"),
+                    Some(Some(format!("Copiando la conversación a {}… (las grandes tardan unos minutos)", l.account_label))),
+                );
+                console::send_keys(p.pid, &[Key::Enter]);
+            } else if !l.allow_copy {
+                l.set(Some("copy-needed"), Some(Some("La sesión es de otra cuenta: Claude pide confirmar la copia en la PC.".into())));
+            }
+        } else if text.contains("Yes, I trust this folder") {
+            dialog = true;
+            // Si a los 5 s sigue la misma pantalla con «No» marcado, las teclas no llegaron: se reintenta.
+            if trust_answered && trust_at.elapsed() > Duration::from_secs(5) && trust_tries < 4 {
+                trust_answered = false;
+            }
+            if l.allow_trust && !trust_answered && TRUST_NO_SELECTED.is_match(&text) {
+                trust_answered = true;
+                trust_at = Instant::now();
+                trust_tries += 1;
+                l.set(None, Some(Some("Confirmando la carpeta del proyecto…".into())));
+                console::send_keys(p.pid, &[Key::Down, Key::Enter]);
+            } else if !l.allow_trust {
+                l.set(Some("trust-needed"), Some(Some("Claude pide confiar en la carpeta en la PC.".into())));
+            }
+        } else if MENU_HINT.is_match(&text) {
+            if let Some(sel) = SELECTED_OPTION.captures_iter(&text).last() {
+                // Menú desconocido (p. ej. «retomar desde un resumen» en sesiones grandes, avisos de versión…).
+                dialog = true;
+                let opt = sel["opt"].trim().to_string();
+                let question = question_above(&text, sel.get(0).unwrap().start()).unwrap_or_default();
+                if last_change.elapsed() < Duration::from_secs(2) {
+                    continue; // que termine de dibujarse
+                }
+                if UNSAFE_CHOICE.is_match(&opt) {
+                    let q = if question.is_empty() { opt.as_str() } else { question.as_str() };
+                    l.set(
+                        None,
+                        Some(Some(format!(
+                            "Claude Code pregunta en la PC: «{}». La opción marcada es «{}»; no la elegí por seguridad.",
+                            util::trim(q, 140),
+                            util::trim(&opt, 60)
+                        ))),
+                    );
+                } else if answered.insert(format!("{question}|{opt}")) {
+                    l.set(None, Some(Some(format!("Claude Code preguntó «{}»: elegí «{}».", util::trim(&question, 100), util::trim(&opt, 60)))));
+                    paths::log(format!("lanzamiento {}: menú «{question}» → «{opt}»", l.id));
+                    console::send_keys(p.pid, &[Key::Enter]);
+                }
+            }
+        }
+        if dialog {
+            quiet_since = None;
+            continue;
+        }
+
+        // La interfaz de Claude Code ya está dibujada: conversación cargada.
+        if !UI_READY.is_match(&text) {
+            continue;
+        }
+        if matches!(l.status().as_str(), "starting" | "copying") {
+            l.set(Some("ready"), Some(Some("Conversación cargada; activando Remote Control…".into())));
+        }
+        let q = *quiet_since.get_or_insert_with(Instant::now);
+        // Sin avisos: se pide el enlace cuando la interfaz está quieta unos segundos, y una vez más a los 40 s.
+        if !asked_link && q.elapsed() > Duration::from_secs(6) {
+            asked_link = true;
+            send_line(p.pid, "/remote-control");
+        } else if asked_link && !asked_again && q.elapsed() > Duration::from_secs(46) {
+            asked_again = true;
+            l.set(None, Some(Some("Pidiendo el enlace de Remote Control otra vez…".into())));
+            send_line(p.pid, "/remote-control");
+        }
+    }
+    if l.st.lock().link.is_none() {
+        let detail = match last_line(last_screen.as_deref()) {
+            Some(x) => format!("No apareció el enlace de Remote Control. En pantalla: «{x}»"),
+            None => "No apareció el enlace de Remote Control.".into(),
+        };
+        l.set(Some("error"), Some(Some(detail)));
+        log_screen(l, last_screen.as_deref());
+    }
+}
+
+// ───────────── git ─────────────
+
+pub mod git {
+    use super::*;
+
+    const ID: [&str; 4] = ["-c", "user.name=Relevo", "-c", "user.email=relevo@localhost"];
+
+    pub fn run(dir: &str, args: &[&str]) -> Result<String, String> {
+        let o = orca::run_hidden(Path::new("git"), args, Some(Path::new(dir)), Duration::from_secs(30));
+        if o.code != 0 {
+            let why = if o.err.trim().is_empty() { "falló".to_string() } else { o.err.trim().to_string() };
+            return Err(format!("git {}: {why}", args.first().unwrap_or(&"")));
+        }
+        Ok(o.out)
+    }
+
+    fn empty_commit(dir: &str, msg: &str) -> Result<(), String> {
+        // Si el usuario ya configuró su nombre en git, se usa ese; si no, uno genérico.
+        let has_identity = run(dir, &["config", "user.email"]).is_ok_and(|s| !s.trim().is_empty());
+        let mut args: Vec<&str> = if has_identity { vec![] } else { ID.to_vec() };
+        args.extend(["commit", "--allow-empty", "-m", msg]);
+        run(dir, &args).map(|_| ())
+    }
+
+    /// Proyecto desde cero: `git init` y un commit vacío (los worktrees necesitan al menos uno).
+    pub fn init(dir: &str) -> Result<(), String> {
+        run(dir, &["init"])?;
+        empty_commit(dir, "Proyecto creado con Relevo")
+    }
+
+    /// Carpeta de un worktree para `branch`: «<repo>.worktrees\<rama>». Se reutiliza si existe;
+    /// si la rama existe se usa, si no se crea desde el HEAD actual.
+    pub fn ensure_worktree(repo: &str, branch: &str) -> Result<String, String> {
+        let repo = repo.trim_end_matches(['\\', '/']);
+        let rp = Path::new(repo);
+        let name = rp.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
+        let path = rp.parent().unwrap_or(rp).join(format!("{name}.worktrees")).join(branch.replace('/', "-"));
+        let ps = path.to_string_lossy().into_owned();
+        if path.join(".git").exists() {
+            return Ok(ps);
+        }
+        // El repositorio necesita al menos un commit para crear ramas.
+        if run(repo, &["rev-parse", "--verify", "HEAD"]).is_err() {
+            empty_commit(repo, "Inicio")?;
+        }
+        let exists = !run(repo, &["branch", "--list", branch])?.trim().is_empty();
+        if exists {
+            run(repo, &["worktree", "add", &ps, branch])?;
+        } else {
+            run(repo, &["worktree", "add", "-b", branch, &ps])?;
+        }
+        paths::log(format!("worktree {branch} en {ps}"));
+        Ok(ps)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_link() {
+        let t = "algo\n/rc active · https://claude.ai/code/session_01AbC-x_9\n";
+        assert_eq!(LINK.find(t).unwrap().as_str(), "https://claude.ai/code/session_01AbC-x_9");
+    }
+
+    #[test]
+    fn menu_rules() {
+        let screen = "Resume from summary?\n❯ 1. Resume from summary (recommended)\n  2. Resume full session\nEnter to confirm · Esc to cancel\n";
+        assert!(MENU_HINT.is_match(screen));
+        let sel = SELECTED_OPTION.captures_iter(screen).last().unwrap();
+        assert_eq!(sel["opt"].trim(), "Resume from summary (recommended)");
+        assert!(!UNSAFE_CHOICE.is_match(&sel["opt"]));
+        assert_eq!(question_above(screen, sel.get(0).unwrap().start()).as_deref(), Some("Resume from summary?"));
+        assert!(UNSAFE_CHOICE.is_match("No, exit"));
+        assert!(UNSAFE_CHOICE.is_match("Cancelar"));
+        assert!(!UNSAFE_CHOICE.is_match("Yes, continue"));
+    }
+
+    #[test]
+    fn shell_prompt_detected() {
+        assert!(SHELL_PROMPT.is_match(r"C:\Users\Ana\proyecto>"));
+        assert!(!SHELL_PROMPT.is_match("> escribe algo"));
+    }
+
+    #[test]
+    fn last_line_skips_rules() {
+        assert_eq!(last_line(Some("hola mundo\n────────\n  \n")).as_deref(), Some("hola mundo"));
+    }
+
+    #[test]
+    fn git_worktree_flow() {
+        let base = std::env::temp_dir().join(format!("relevo-git-{}", util::random_hex(4)));
+        let repo = base.join("proyecto");
+        std::fs::create_dir_all(&repo).unwrap();
+        let r = repo.to_string_lossy().into_owned();
+        if git::run(&r, &["--version"]).is_err() {
+            return; // sin git en el equipo de pruebas
+        }
+        git::init(&r).unwrap();
+        let wt = git::ensure_worktree(&r, "feature/demo").unwrap();
+        assert!(Path::new(&wt).join(".git").exists());
+        assert_eq!(git::ensure_worktree(&r, "feature/demo").unwrap(), wt); // se reutiliza
+        let _ = git::run(&r, &["worktree", "remove", "--force", &wt]);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let a = Account { id: "x".into(), email: "x@y".into(), config_dir: "C:\\x".into(), is_system: true, org_uuid: None };
+        assert!(start(&a, "../../etc", None, "t", false, false, false).is_err());
+        assert!(start_new(&a, "C:\\no\\existe\\nunca", "", false, None, None).is_err());
+        let tmp = std::env::temp_dir();
+        let t = tmp.to_string_lossy();
+        assert!(start_new(&a, &t, "", false, Some("gpt"), None).is_err());
+        assert!(start_new(&a, &t, "", false, None, Some("../x")).is_err());
+    }
+}

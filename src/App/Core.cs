@@ -103,10 +103,25 @@ internal static class Orca
     // El CLI de Orca a veces devuelve vacío si se lanzan dos consultas a la vez: van de una en una.
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
+    /// <summary>
+    /// Ejecuta el CLI de Orca. Su salida a veces llega vacía (Orca ocupado, actualizándose o arrancando):
+    /// se reintenta con espera creciente antes de darlo por fallido.
+    /// </summary>
     private static async Task<(int Code, string Out, string Err)> RunAsync(params string[] args)
     {
         await Gate.WaitAsync();
-        try { return await RunCoreAsync(args); }
+        try
+        {
+            (int Code, string Out, string Err) r = (-1, "", "");
+            for (var attempt = 1; attempt <= 4; attempt++)
+            {
+                r = await RunCoreAsync(args);
+                if (!string.IsNullOrWhiteSpace(r.Out)) return r;
+                Log.Write($"orca {args[0]} {args[1]}: salida vacía (intento {attempt}, código {r.Code}{(string.IsNullOrWhiteSpace(r.Err) ? "" : ", " + r.Err.Trim())})");
+                await Task.Delay(attempt * 1500);
+            }
+            return r;
+        }
         finally { Gate.Release(); }
     }
 
@@ -184,6 +199,13 @@ internal static class Orca
         try
         {
             var (code, stdout, stderr) = await RunAsync("account", "select", "--agent", "claude", "--account", accountId, "--json");
+            if (string.IsNullOrWhiteSpace(stdout))
+            {
+                // Sin respuesta: puede que el cambio se haya aplicado igual. Se comprueba leyendo la lista.
+                var check = await ListAsync();
+                if (check.Error is null && check.ActiveId == accountId) return null;
+                return "Orca no respondió. Ábrelo en la PC o inténtalo en unos segundos.";
+            }
             var ok = JsonNode.Parse(stdout)?["ok"]?.GetValue<bool>() == true;
             if (code == 0 && ok) return null;
             Log.Write($"orca select {accountId}: code={code} out={stdout} err={stderr}");

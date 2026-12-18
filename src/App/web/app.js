@@ -201,6 +201,7 @@ function launchCard(l) {
       h('div', { class: failed ? (i < Math.max(n, 1) ? 'err' : '') : (i + 1 < n || l.status === 'remote' ? 'on' : i + 1 === n ? 'on now' : '') }, name))),
     h('div', { class: 'status' }, l.detail || TEXT[l.status] || l.status),
     l.status === 'remote' ? pilotRow(l) : null,
+    failed ? h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => retry(l) }, 'Reintentar'), h('span')) : null,
     l.link ? h('div', { class: 'actions' },
       h('a', { class: 'primary', href: l.link, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, l.link) }, 'Abrir en Claude'),
       h('button', { class: 'ghost', onclick: () => copy(l.link) }, 'Copiar')) : null);
@@ -229,6 +230,16 @@ async function setPilot(l, on) {
     if (el) el.replaceWith(launchCard(n));
     toast(on ? 'Piloto automático activado' : 'Piloto en pausa');
     if (on) watchPilot(l.id);
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+}
+
+async function retry(l) {
+  try {
+    const n = await api('/api/launch/' + l.id + '/retry', { method: 'POST' });
+    toast('Reintentando en la PC…');
+    state.launches.unshift(n);
+    render();
+    poll(n.id);
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
 }
 

@@ -101,20 +101,46 @@ internal static class Launcher
         return launch;
     }
 
+    // Menús de selección de Claude Code: línea marcada con ❯/>/› seguida de la opción.
+    private static readonly Regex SelectedOption = new(@"^\s*[>❯›]\s*(?:\d+\.\s*)?(?<opt>\S.*)$", RegexOptions.Multiline);
+    private static readonly Regex MenuHint = new(@"Enter to (confirm|select|continue)|to navigate|Esc to (cancel|exit)", RegexOptions.IgnoreCase);
+    private static readonly Regex UnsafeChoice = new(@"\b(exit|cancel|no|quit|abort|delete|discard|skip|salir|cancelar)\b", RegexOptions.IgnoreCase);
+    private static readonly Regex ShellPrompt = new(@"^[A-Za-z]:\\[^>]*>\s*$", RegexOptions.Multiline);
+
+    /// <summary>
+    /// Vigila la consola hasta tener el enlace de Remote Control. Reglas generales para que nada lo trabe:
+    /// - Avisos conocidos (otra cuenta, confiar en la carpeta): se responden solo si se autorizaron.
+    /// - Cualquier otro menú: si la opción marcada es segura (no «salir», «cancelar», «no»…) se confirma;
+    ///   si no, se deja quieto y se muestra la pregunta en el celular.
+    /// - Si Claude Code se cierra (vuelve el símbolo de cmd) o la consola se cierra, se informa la causa
+    ///   con la última línea que había en pantalla.
+    /// - El plazo se alarga mientras la pantalla siga cambiando (sesiones grandes tardan en cargar):
+    ///   falla tras 4 min sin ningún cambio o 15 min en total.
+    /// </summary>
     private static async Task WatchAsync(Launch l, Process p)
     {
-        var deadline = DateTime.Now.AddMinutes(3);
-        bool copyAnswered = false, trustAnswered = false, askedLink = false;
+        var started = DateTime.Now;
+        var lastChange = DateTime.Now;
+        string? lastScreen = null;
+        bool copyAnswered = false, trustAnswered = false, askedLink = false, sawClaude = false;
+        var answeredMenus = new HashSet<string>();
         DateTime? quietSince = null;
         try
         {
-            while (DateTime.Now < deadline)
+            while (DateTime.Now - started < TimeSpan.FromMinutes(15) && DateTime.Now - lastChange < TimeSpan.FromMinutes(4))
             {
                 await Task.Delay(1000);
-                if (p.HasExited) { l.Status = "closed"; l.Detail = "La consola se cerró."; return; }
+                if (p.HasExited)
+                {
+                    l.Status = "closed";
+                    l.Detail = "La consola se cerró" + (LastLine(lastScreen) is { } ll ? $". Última línea: «{ll}»" : ".");
+                    LogScreen(l, lastScreen);
+                    return;
+                }
 
                 var text = ConsoleIo.ReadTail(l.Pid, 70);
                 if (text is null) continue;
+                if (text != lastScreen) { lastScreen = text; lastChange = DateTime.Now; }
 
                 var link = LinkRx.Matches(text).Select(m => m.Value).LastOrDefault();
                 if (link is not null)
@@ -122,6 +148,18 @@ internal static class Launcher
                     l.Link = link;
                     l.Status = "remote";
                     l.Detail = null;
+                    return;
+                }
+
+                if (UiReady.IsMatch(text) || text.Contains("claude", StringComparison.OrdinalIgnoreCase)) sawClaude = true;
+                // Claude Code terminó y volvió el símbolo de cmd: algo lo cerró (error, sesión inexistente…).
+                var tailLines = text.Split('\n').Select(x => x.TrimEnd()).Where(x => x.Length > 0).ToList();
+                if (sawClaude && DateTime.Now - started > TimeSpan.FromSeconds(8) && tailLines.Count > 0 && ShellPrompt.IsMatch(tailLines[^1]))
+                {
+                    l.Status = "error";
+                    var cause = tailLines.Take(tailLines.Count - 1).LastOrDefault(x => !ShellPrompt.IsMatch(x));
+                    l.Detail = "Claude Code se cerró" + (cause is null ? "." : $": «{Trim(cause, 160)}»");
+                    LogScreen(l, text);
                     return;
                 }
 
@@ -133,7 +171,7 @@ internal static class Launcher
                     {
                         copyAnswered = true;
                         l.Status = "copying";
-                        l.Detail = $"Copiando la conversación a {l.AccountLabel}…";
+                        l.Detail = $"Copiando la conversación a {l.AccountLabel}… (las grandes tardan unos minutos)";
                         ConsoleIo.SendKeys(l.Pid, ConsoleIo.Key.Enter);
                     }
                     else if (!l.AllowCopy)
@@ -157,6 +195,24 @@ internal static class Launcher
                         l.Detail = "Claude pide confiar en la carpeta en la PC.";
                     }
                 }
+                else if (MenuHint.IsMatch(text) && SelectedOption.Matches(text).LastOrDefault() is { } sel)
+                {
+                    // Menú desconocido (p. ej. «retomar desde un resumen» en sesiones grandes, avisos de versión…).
+                    dialog = true;
+                    var opt = sel.Groups["opt"].Value.Trim();
+                    var question = QuestionAbove(text, sel.Index);
+                    if (DateTime.Now - lastChange < TimeSpan.FromSeconds(2)) continue; // que termine de dibujarse
+                    if (UnsafeChoice.IsMatch(opt))
+                    {
+                        l.Detail = $"Claude Code pregunta en la PC: «{Trim(question ?? opt, 140)}». La opción marcada es «{Trim(opt, 60)}»; no la elegí por seguridad.";
+                    }
+                    else if (answeredMenus.Add(question + "|" + opt))
+                    {
+                        l.Detail = $"Claude Code preguntó «{Trim(question ?? "", 100)}»: elegí «{Trim(opt, 60)}».";
+                        Log.Write($"lanzamiento {l.Id}: menú «{question}» → «{opt}»");
+                        ConsoleIo.SendKeys(l.Pid, ConsoleIo.Key.Enter);
+                    }
+                }
 
                 if (dialog) { quietSince = null; continue; }
 
@@ -173,8 +229,22 @@ internal static class Launcher
                     await Task.Delay(400);
                     ConsoleIo.SendKeys(l.Pid, ConsoleIo.Key.Enter);
                 }
+                // Si se pidió y a los 40 s no hay enlace, se vuelve a pedir una vez más.
+                else if (askedLink && quietSince is { } q && DateTime.Now - q > TimeSpan.FromSeconds(46) && l.Detail?.Contains("otra vez") != true)
+                {
+                    l.Detail = "Pidiendo el enlace de Remote Control otra vez…";
+                    ConsoleIo.SendText(l.Pid, "/remote-control");
+                    await Task.Delay(400);
+                    ConsoleIo.SendKeys(l.Pid, ConsoleIo.Key.Enter);
+                }
             }
-            if (l.Link is null) { l.Status = "error"; l.Detail ??= "No apareció el enlace de Remote Control. Revisa la consola en la PC."; }
+            if (l.Link is null)
+            {
+                l.Status = "error";
+                var last = LastLine(lastScreen);
+                l.Detail = "No apareció el enlace de Remote Control" + (last is null ? "." : $". En pantalla: «{last}»");
+                LogScreen(l, lastScreen);
+            }
         }
         catch (Exception ex)
         {
@@ -183,6 +253,28 @@ internal static class Launcher
             Log.Write("watch: " + ex);
         }
     }
+
+    private static string? LastLine(string? screen) =>
+        screen?.Split('\n').Select(x => x.Trim()).Where(x => x.Length > 3 && !x.All(c => c is '─' or '━' or '-' or '═')).Select(x => Trim(x, 160)).LastOrDefault();
+
+    private static string? QuestionAbove(string screen, int index)
+    {
+        var before = screen[..index].Split('\n').Select(x => x.Trim()).Where(x => x.Length > 3 && !x.All(c => c is '─' or '━' or '-' or '═' or '│'));
+        return before.LastOrDefault(x => x.EndsWith('?') || x.EndsWith(':')) ?? before.LastOrDefault();
+    }
+
+    private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
+    private static void LogScreen(Launch l, string? screen)
+    {
+        if (screen is null) return;
+        var lines = screen.Split('\n').Select(x => x.TrimEnd()).Where(x => x.Length > 0).TakeLast(15);
+        Log.Write($"lanzamiento {l.Id} ({l.Status}): últimas líneas de la consola:\n    " + string.Join("\n    ", lines));
+    }
+
+    /// <summary>Vuelve a intentar un relevo fallido con los mismos datos.</summary>
+    public static Launch Retry(Launch old, ClaudeAccount account, string? cwd) =>
+        Start(account, old.SessionId, cwd, old.Title, old.AllowCopy, old.AllowTrust, old.Autopilot || old.Pilot != "off");
 }
 
 /// <summary>

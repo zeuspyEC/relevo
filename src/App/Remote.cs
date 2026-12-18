@@ -245,6 +245,17 @@ internal sealed class RemoteServer : IAsyncDisposable
         app.MapGet("/api/launch/{id}", (string id) =>
             Launcher.Get(id) is { } l ? Results.Ok(LaunchDto(l)) : Results.NotFound());
 
+        // Reintentar un relevo fallido o cerrado, con los mismos datos.
+        app.MapPost("/api/launch/{id}/retry", (string id) =>
+        {
+            if (Launcher.Get(id) is not { } old) return Results.NotFound(new { error = "Ese relevo ya no existe." });
+            var acct = _backend.Snapshot.Accounts.FirstOrDefault(a => a.Id == old.AccountId);
+            if (acct is null) return Results.BadRequest(new { error = "La cuenta ya no está disponible." });
+            var chat = ChatCatalog.Find(old.SessionId);
+            try { return Results.Ok(LaunchDto(Launcher.Retry(old, acct, chat?.Cwd))); }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 500); }
+        });
+
         // Encender o pausar el piloto automático de una sesión abierta desde aquí.
         app.MapPost("/api/launch/{id}/pilot", (string id, PilotBody body) =>
         {

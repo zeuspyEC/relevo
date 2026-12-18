@@ -383,13 +383,85 @@ async function load() {
   } finally { btn.classList.remove('spin'); }
 }
 
+// ── Nuevo chat
+let newAccount = null, newModel = '';
+const NEW_FOLDER = '__new__';
+function openNew() {
+  if (!state) return;
+  const sel = $('new-folder'); sel.replaceChildren();
+  sel.append(h('option', { value: NEW_FOLDER }, '+ Carpeta nueva en Documentos'));
+  for (const f of state.folders || []) sel.append(h('option', { value: f.path, 'data-git': f.git ? '1' : '' }, f.name + (f.git ? '  · git' : '')));
+  sel.value = (state.folders && state.folders[1]) ? state.folders[1].path : NEW_FOLDER;
+  newAccount = state.accounts.slice().sort((x, y) => (pctOf(x.fiveHour) || 0) - (pctOf(y.fiveHour) || 0))[0] || null;
+  newModel = '';
+  $('new-branch').value = ''; $('new-prompt').value = ''; $('new-folder-name').value = '';
+  renderNew();
+  $('new-sheet').hidden = false;
+}
+function renderNew() {
+  const sel = $('new-folder');
+  const isNew = sel.value === NEW_FOLDER;
+  const opt = sel.selectedOptions[0];
+  const git = isNew ? $('new-git').checked : !!(opt && opt.dataset.git);
+  $('new-folder-name').hidden = !isNew;
+  $('new-git-wrap').hidden = !isNew;
+  $('new-branch-wrap').hidden = !git;
+
+  const box = $('new-accounts'); box.replaceChildren();
+  for (const a of state.accounts) {
+    const p5 = pctOf(a.fiveHour), p7 = pctOf(a.sevenDay), on = newAccount && newAccount.id === a.id;
+    box.append(h('label', { class: 'option' + (on ? ' sel' : '') },
+      h('input', { type: 'radio', name: 'new-acct', checked: on, onchange: () => { newAccount = a; renderNew(); } }),
+      h('span', { class: 'radio' }),
+      h('div', { class: 'avatar', style: 'background:' + accent(a.id) }, initials(a.label)),
+      h('div', { class: 'grow' }, h('div', { class: 'name' }, a.label),
+        h('div', { class: 'mini' }, '5h ' + (p5 == null ? '—' : Math.round(p5) + '%') + ' · sem ' + (p7 == null ? '—' : Math.round(p7) + '%')))));
+  }
+  const chips = $('new-models'); chips.replaceChildren();
+  for (const m of [''].concat(state.models || [])) {
+    chips.append(h('button', { class: 'chip' + (newModel === m ? ' sel' : ''), onclick: () => { newModel = m; renderNew(); } }, m ? m.toUpperCase() : 'PREDETERMINADO'));
+  }
+}
+async function createNew() {
+  if (!newAccount) return;
+  const sel = $('new-folder'), isNew = sel.value === NEW_FOLDER;
+  if (isNew && !$('new-folder-name').value.trim()) { toast('Ponle nombre a la carpeta nueva'); $('new-folder-name').focus(); return; }
+  const btn = $('new-go'); btn.disabled = true;
+  try {
+    const gitOn = isNew ? $('new-git').checked : !!(sel.selectedOptions[0] && sel.selectedOptions[0].dataset.git);
+    const l = await api('/api/new', { method: 'POST', body: {
+      accountId: newAccount.id,
+      folder: isNew ? null : sel.value,
+      newFolder: isNew ? $('new-folder-name').value.trim() : null,
+      gitInit: isNew && $('new-git').checked,
+      branch: gitOn ? $('new-branch').value.trim() || null : null,
+      model: newModel || null,
+      prompt: $('new-prompt').value,
+      autopilot: $('new-autopilot').checked,
+    } });
+    $('new-sheet').hidden = true;
+    toast('Creando el chat en la PC…');
+    state.launches.unshift(l);
+    render();
+    poll(l.id);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+  finally { btn.disabled = false; }
+}
+$('new-chat').addEventListener('click', openNew);
+$('new-folder').addEventListener('change', renderNew);
+$('new-git').addEventListener('change', renderNew);
+$('new-cancel').addEventListener('click', () => { $('new-sheet').hidden = true; });
+$('new-go').addEventListener('click', createNew);
+$('new-sheet').addEventListener('click', (e) => { if (e.target === $('new-sheet')) $('new-sheet').hidden = true; });
+
 // ── Eventos
 $('refresh').addEventListener('click', load);
 $('search').addEventListener('input', () => { shown = PAGE; if (state) renderChats(); });
 $('sheet-cancel').addEventListener('click', closeSheet);
 $('sheet-go').addEventListener('click', startRemote);
 $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('sheet').hidden) closeSheet(); $('new-sheet').hidden = true; });
 $('pair-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const v = $('pair-key').value.trim();

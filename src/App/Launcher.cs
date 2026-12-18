@@ -24,6 +24,12 @@ internal sealed class Launch
     public bool AllowCopy { get; init; }
     public bool AllowTrust { get; init; }
     public string ConfigDir { get; init; } = "";
+    /// <summary>Chat nuevo (no retomado): carpeta y primer mensaje.</summary>
+    public bool IsNew { get; init; }
+    public string? Cwd { get; init; }
+    public string? Prompt { get; init; }
+    public string? Model { get; init; }
+    public string? Branch { get; init; }
 
     // ── Piloto automático
     /// <summary>Encendido o pausado (se puede cambiar desde el celular en cualquier momento).</summary>
@@ -274,7 +280,123 @@ internal static class Launcher
 
     /// <summary>Vuelve a intentar un relevo fallido con los mismos datos.</summary>
     public static Launch Retry(Launch old, ClaudeAccount account, string? cwd) =>
-        Start(account, old.SessionId, cwd, old.Title, old.AllowCopy, old.AllowTrust, old.Autopilot || old.Pilot != "off");
+        old.IsNew
+            ? StartNew(account, old.Cwd ?? cwd ?? "", old.Prompt ?? "", old.Autopilot || old.Pilot != "off", old.Model, old.Branch)
+            : Start(account, old.SessionId, cwd, old.Title, old.AllowCopy, old.AllowTrust, old.Autopilot || old.Pilot != "off");
+
+    /// <summary>
+    /// Empieza un chat nuevo de Claude Code en <paramref name="dir"/> con Remote Control. Cuando el enlace
+    /// está listo, escribe el primer mensaje (si lo hay) y, si se pidió, arranca el piloto.
+    /// </summary>
+    public static readonly string[] Models = ["fable", "opus", "sonnet", "haiku"];
+    private static readonly Regex SafeBranch = new(@"^[A-Za-z0-9][A-Za-z0-9._/-]{0,59}$");
+
+    public static bool IsGitRepo(string dir) => Directory.Exists(Path.Combine(dir, ".git")) || File.Exists(Path.Combine(dir, ".git"));
+
+    public static Launch StartNew(ClaudeAccount account, string dir, string prompt, bool autopilot, string? model = null, string? branch = null)
+    {
+        model = string.IsNullOrWhiteSpace(model) ? null : model.Trim().ToLowerInvariant();
+        if (model is not null && !Models.Contains(model)) throw new ArgumentException("Modelo no válido.");
+        branch = string.IsNullOrWhiteSpace(branch) ? null : branch.Trim();
+        if (branch is not null && (!SafeBranch.IsMatch(branch) || branch.Contains("..")))
+            throw new ArgumentException("Nombre de rama no válido (letras, números, . _ / -).");
+        if (branch is not null && !IsGitRepo(dir)) throw new ArgumentException("Esa carpeta no es un repositorio git: deja la rama vacía.");
+        if (Demo.On) throw new InvalidOperationException("Modo demo: no se pueden abrir chats.");
+        if (!Directory.Exists(dir)) throw new DirectoryNotFoundException("La carpeta no existe en la PC.");
+        // Una sola línea: un salto de línea enviaría el mensaje a medias.
+        prompt = string.Join(' ', (prompt ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (prompt.Length > 4000) prompt = prompt[..4000];
+        var safeTitle = new string(account.Label.Where(ch => char.IsLetterOrDigit(ch) || ch is '@' or '.' or '-' or '_').ToArray());
+        var repoDir = dir;
+        // La rama va en un worktree aparte (junto al repositorio): tu carpeta de trabajo y sus cambios no se tocan.
+        if (branch is not null) dir = Git.EnsureWorktree(dir, branch);
+
+        var psi = new ProcessStartInfo("cmd.exe",
+            $"/k title Claude - {safeTitle} & claude --remote-control"
+            + (autopilot ? " --permission-mode auto" : "")
+            + (model is not null ? " --model " + model : "")
+            )
+        {
+            UseShellExecute = false,
+            CreateNoWindow = false,
+            WorkingDirectory = dir,
+        };
+        if (account.IsSystem) psi.Environment.Remove("CLAUDE_CONFIG_DIR");
+        else psi.Environment["CLAUDE_CONFIG_DIR"] = account.ConfigDir;
+
+        var title = prompt.Length > 0 ? Trim(prompt, 80) : "Chat nuevo en " + Path.GetFileName(dir.TrimEnd('\\', '/'));
+        var launch = new Launch
+        {
+            Id = Guid.NewGuid().ToString("n")[..12],
+            SessionId = "nuevo",
+            AccountId = account.Id,
+            AccountLabel = account.Label,
+            Title = title,
+            AllowCopy = false,
+            AllowTrust = true,
+            ConfigDir = account.ConfigDir,
+            IsNew = true,
+            Cwd = repoDir,
+            Prompt = prompt,
+            Model = model,
+            Branch = branch,
+            Autopilot = autopilot,
+            Pilot = autopilot ? "waiting" : "off",
+        };
+        var p = Process.Start(psi) ?? throw new InvalidOperationException("No se pudo abrir la consola.");
+        launch.Pid = p.Id;
+        All[launch.Id] = launch;
+        Log.Write($"chat nuevo con {account.Id} en {dir} (modelo={model ?? "predeterminado"}, rama={branch ?? "-"}, piloto={autopilot}) pid={p.Id}");
+        _ = Task.Run(async () =>
+        {
+            await WatchAsync(launch, p);
+            if (launch.Status != "remote") return;
+            if (prompt.Length > 0)
+            {
+                await Task.Delay(1500);
+                ConsoleIo.SendText(launch.Pid, prompt);
+                await Task.Delay(500);
+                ConsoleIo.SendKeys(launch.Pid, ConsoleIo.Key.Enter);
+                launch.Detail = "Primer mensaje enviado. Sigue desde la app de Claude.";
+            }
+            await Pilot.RunAsync(launch, p, n => PilotNotice?.Invoke(launch, n));
+        });
+        return launch;
+    }
+}
+
+/// <summary>Operaciones de git que necesita Relevo (con su propia entrada/salida, sin consola).</summary>
+internal static class Git
+{
+    public static string Run(string dir, params string[] args)
+    {
+        var psi = new ProcessStartInfo("git") { WorkingDirectory = dir, CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi) ?? throw new InvalidOperationException("No se pudo ejecutar git.");
+        p.StandardInput.Close();
+        var outT = p.StandardOutput.ReadToEndAsync();
+        var err = p.StandardError.ReadToEnd();
+        if (!p.WaitForExit(30000)) { try { p.Kill(true); } catch { } throw new TimeoutException("git tardó demasiado."); }
+        if (p.ExitCode != 0) throw new InvalidOperationException("git " + args[0] + ": " + err.Trim());
+        return outT.Result;
+    }
+
+    /// <summary>
+    /// Devuelve la carpeta de un worktree para <paramref name="branch"/>: «&lt;repo&gt;.worktrees\&lt;rama&gt;».
+    /// Si ya existe se reutiliza; si la rama existe se usa, si no se crea desde el HEAD actual.
+    /// </summary>
+    public static string EnsureWorktree(string repo, string branch)
+    {
+        repo = repo.TrimEnd('\\', '/');
+        var path = Path.Combine(Path.GetDirectoryName(repo) ?? repo, Path.GetFileName(repo) + ".worktrees", branch.Replace('/', '-'));
+        if (Directory.Exists(path) && (File.Exists(Path.Combine(path, ".git")) || Directory.Exists(Path.Combine(path, ".git")))) return path;
+        var exists = Run(repo, "branch", "--list", branch).Trim().Length > 0;
+        if (exists) Run(repo, "worktree", "add", path, branch);
+        else Run(repo, "worktree", "add", "-b", branch, path);
+        Log.Write($"worktree {branch} en {path}");
+        return path;
+    }
 }
 
 /// <summary>

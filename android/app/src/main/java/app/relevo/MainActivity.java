@@ -286,7 +286,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (web == null || offline != null) { super.onBackPressed(); return; }
         web.evaluateJavascript(
-                "(function(){var s=document.getElementById('sheet');if(s&&!s.hidden){s.hidden=true;return 1}return 0})()",
+                "(function(){var r=0;['sheet','new-sheet'].forEach(function(i){var s=document.getElementById(i);if(s&&!s.hidden){s.hidden=true;r=1}});return r})()",
                 v -> { if (!"1".equals(v)) moveTaskToBack(true); });
     }
 

@@ -45,6 +45,7 @@ teclado.
 | **Todas tus conversaciones** | Lista las conversaciones interactivas de `~/.claude/projects` con su título, carpeta y la cuenta que las creó. |
 | **Retomar con Remote Control** | Abre la conversación en una consola visible de la PC y obtiene el enlace de Remote Control. |
 | **Entre cuentas** | Si la conversación es de otra cuenta, confirma el aviso oficial de Claude Code «Copy to … and continue» (solo si lo autorizas). |
+| **Nuevo chat** | Crea un chat desde el celular: carpeta (o una nueva con git), rama en un worktree aparte, cuenta, modelo y primer mensaje. |
 | **Piloto automático** | Lleva la sesión hasta el final sin ti: elige la opción recomendada cuando Claude pregunta, le pide continuar cuando se detiene y, si la cuenta llega al límite, espera su reinicio y retoma. |
 | **Fuera de casa** | El celular se conecta por **Tailscale**: cifrado, sin abrir puertos en el router, desde cualquier red. |
 | **Siempre lista** | Arranca con Windows y evita que la PC se suspenda mientras el acceso del celular está activo. |
@@ -85,6 +86,19 @@ flowchart LR
 - **Servidor para el celular.** Kestrel escucha **solo** en `127.0.0.1` y en la IP de Tailscale. Cada
   petición a `/api` exige la clave de emparejamiento (comparación en tiempo constante, bloqueo tras 8
   intentos fallidos). La carpeta y el ID que se abren salen del disco, nunca del celular.
+
+## Un proyecto de inicio a fin, desde el celular
+
+**+ Nuevo** abre un chat de Claude Code en tu PC sin tocarla:
+
+1. **Carpeta**: una de tus conversaciones o una nueva en Documentos (con `git init` si quieres).
+2. **Rama**: opcional; Relevo crea un `git worktree` en `<repo>.worktrees/<rama>`, así tu carpeta de trabajo no cambia.
+3. **Cuenta** y **modelo** (Fable, Opus, Sonnet, Haiku o el predeterminado).
+4. **Primer mensaje** y, si quieres, **piloto automático** hasta terminar.
+
+Relevo abre Claude Code con Remote Control, escribe tu mensaje y te da el enlace para seguir en la app de Claude.
+
+<div align="center"><img src="docs/movil-nuevo.png" width="300" alt="Nuevo chat"></div>
 
 ## Piloto automático
 

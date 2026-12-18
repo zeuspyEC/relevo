@@ -130,13 +130,18 @@ internal static class Orca
         var psi = new ProcessStartInfo(ExePath)
         {
             UseShellExecute = false,
+            // Entrada propia: Relevo no tiene consola (y tras leer la de Claude su entrada heredada queda
+            // inválida); sin esto el CLI de Orca falla con «Controlador no válido (os error 6)».
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
+        p.StandardInput.Close();
         var outT = p.StandardOutput.ReadToEndAsync();
         var errT = p.StandardError.ReadToEndAsync();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -416,7 +421,7 @@ internal static class Watchdog
 
     private static int Run(params string[] args)
     {
-        var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = System.Diagnostics.Process.Start(psi)!;
         p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd();

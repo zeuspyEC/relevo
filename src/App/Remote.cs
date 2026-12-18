@@ -180,6 +180,18 @@ internal sealed class RemoteServer : IAsyncDisposable
     private sealed record SelectBody(string? AccountId);
     private sealed record ResumeBody(string? SessionId, string? AccountId, bool AllowCopy, bool AllowTrust, bool Autopilot);
     private sealed record PilotBody(bool On);
+    private sealed record NewBody(string? AccountId, string? Folder, string? NewFolder, string? Prompt, bool Autopilot, string? Model, string? Branch, bool GitInit);
+
+    private static readonly string Documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+
+    /// <summary>Carpetas donde se puede abrir un chat nuevo: las de tus conversaciones y Documentos.</summary>
+    private static List<string> AllowedFolders() =>
+        ChatCatalog.Recent(200).Select(c => c.Cwd).Where(d => !string.IsNullOrEmpty(d))
+            .Select(d => d!.TrimEnd('\\'))
+            .Prepend(Documents)
+            .Where(Directory.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(30).ToList();
 
     private void MapApi(WebApplication app)
     {
@@ -213,7 +225,10 @@ internal sealed class RemoteServer : IAsyncDisposable
 
             var launches = Launcher.Recent.Take(10).Select(LaunchDto).ToList();
             var apk = File.Exists(Path.Combine(AppContext.BaseDirectory, "relevo.apk"));
-            return Results.Json(new { pc = Demo.On ? "MI-PC" : Environment.MachineName, error = snap.Error, apk, accounts, chats, launches });
+            var folders = Demo.On
+                ? new[] { "tienda-web", "api-reservas", "app-movil" }.Select(n => new { path = @"C:\proyectos\" + n, name = n, git = true }).ToList()
+                : AllowedFolders().Select(d => new { path = d, name = Path.GetFileName(d) is { Length: > 0 } n ? n : d, git = Launcher.IsGitRepo(d) }).ToList();
+            return Results.Json(new { pc = Demo.On ? "MI-PC" : Environment.MachineName, error = snap.Error, apk, accounts, chats, launches, folders, models = Launcher.Models });
         });
 
         app.MapPost("/api/select", async (SelectBody body) =>
@@ -244,6 +259,39 @@ internal sealed class RemoteServer : IAsyncDisposable
 
         app.MapGet("/api/launch/{id}", (string id) =>
             Launcher.Get(id) is { } l ? Results.Ok(LaunchDto(l)) : Results.NotFound());
+
+        // Chat nuevo: en una carpeta conocida o en una carpeta nueva dentro de Documentos.
+        app.MapPost("/api/new", (NewBody body) =>
+        {
+            var acct = _backend.Snapshot.Accounts.FirstOrDefault(a => a.Id == body.AccountId);
+            if (acct is null) return Results.BadRequest(new { error = "Cuenta desconocida." });
+            string dir;
+            if (!string.IsNullOrWhiteSpace(body.NewFolder))
+            {
+                var name = new string(body.NewFolder.Trim().Where(ch => char.IsLetterOrDigit(ch) || ch is ' ' or '-' or '_' or '.').ToArray()).Trim(' ', '.');
+                if (name.Length is 0 or > 60) return Results.BadRequest(new { error = "Nombre de carpeta no válido (letras, números, espacio, - _ .)." });
+                dir = Path.Combine(Documents, name);
+                Directory.CreateDirectory(dir);
+            }
+            else
+            {
+                dir = AllowedFolders().FirstOrDefault(d => string.Equals(d, body.Folder?.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) ?? "";
+                if (dir.Length == 0) return Results.BadRequest(new { error = "Elige una carpeta de la lista." });
+            }
+            try
+            {
+                // Proyecto desde cero: si se pidió, se inicia git para poder trabajar en ramas.
+                if (body.GitInit && !Launcher.IsGitRepo(dir))
+                {
+                    Git.Run(dir, "init");
+                    Git.Run(dir, "commit", "--allow-empty", "-m", "Proyecto creado con Relevo"); // el worktree de la rama necesita un commit
+                }
+                var launch = Launcher.StartNew(acct, dir, body.Prompt ?? "", body.Autopilot, body.Model, body.Branch);
+                _backend.Notify($"Desde el celular: chat nuevo en «{Path.GetFileName(dir)}» con {acct.Label}.");
+                return Results.Ok(LaunchDto(launch));
+            }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 500); }
+        });
 
         // Reintentar un relevo fallido o cerrado, con los mismos datos.
         app.MapPost("/api/launch/{id}/retry", (string id) =>

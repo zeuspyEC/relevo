@@ -64,7 +64,7 @@
         <div id="launches"></div>
       </div>
 
-      <div class="label"><span>Conversaciones</span><span class="rule"></span><span id="count" class="count"></span></div>
+      <div class="label"><span>Conversaciones</span><span class="rule"></span><span id="count" class="count"></span><button id="new-chat" class="new-btn" aria-label="Nuevo chat">+ Nuevo</button></div>
       <div class="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search" type="search" placeholder="Buscar por título o carpeta" aria-label="Buscar conversaciones">
@@ -96,6 +96,42 @@
       <div class="row">
         <button id="sheet-cancel" class="ghost">Cancelar</button>
         <button id="sheet-go" class="primary">Iniciar en la PC</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="new-sheet" class="sheet" hidden>
+    <div class="sheet-body" role="dialog" aria-modal="true" aria-labelledby="new-title">
+      <div class="grabber"></div>
+      <p class="eyebrow">Proyecto nuevo</p>
+      <h2 id="new-title">Nuevo chat con Remote Control</h2>
+
+      <div class="label"><span>Carpeta</span><span class="rule"></span></div>
+      <select id="new-folder" class="field" aria-label="Carpeta"></select>
+      <input id="new-folder-name" class="field" hidden placeholder="Nombre de la carpeta nueva (en Documentos)" aria-label="Nombre de la carpeta nueva">
+      <label id="new-git-wrap" class="check small" hidden><input type="checkbox" id="new-git" checked><span>Iniciar repositorio git</span></label>
+
+      <div id="new-branch-wrap">
+        <div class="label"><span>Rama</span><span class="rule"></span></div>
+        <input id="new-branch" class="field mono" placeholder="opcional, p. ej. feature/login" autocapitalize="off" spellcheck="false" aria-label="Rama">
+        <p class="muted hint">Se trabaja en un worktree aparte: tu carpeta y sus cambios no se tocan.</p>
+      </div>
+
+      <div class="label"><span>Cuenta</span><span class="rule"></span></div>
+      <div id="new-accounts"></div>
+
+      <div class="label"><span>Modelo</span><span class="rule"></span></div>
+      <div id="new-models" class="chips"></div>
+
+      <div class="label"><span>Primer mensaje</span><span class="rule"></span></div>
+      <textarea id="new-prompt" class="field" rows="4" placeholder="¿Qué quieres construir? Descríbelo con todo el detalle que puedas."></textarea>
+
+      <div class="pilot-opt">
+        <label class="check"><input type="checkbox" id="new-autopilot"><span><b>Piloto automático</b> hasta terminar</span></label>
+      </div>
+      <div class="row">
+        <button id="new-cancel" class="ghost">Cancelar</button>
+        <button id="new-go" class="primary">Crear en la PC</button>
       </div>
     </div>
   </div>

@@ -368,6 +368,41 @@ internal static class Migration
     }
 }
 
+/// <summary>
+/// Vigía: tarea programada de Windows que cada 5 minutos abre Relevo con --quiet. Si ya está abierta no hace
+/// nada; si se cerró (corte, cierre inesperado), la vuelve a abrir. Así el celular no se queda sin PC.
+/// Va de la mano con «Iniciar con Windows».
+/// </summary>
+internal static class Watchdog
+{
+    private const string TaskName = "Relevo (vigia)";
+
+    public static void Sync()
+    {
+        try { if (Autostart.Enabled) Install(); else Remove(); }
+        catch (Exception ex) { Log.Write("vigía: " + ex.Message); }
+    }
+
+    public static void Install()
+    {
+        var tr = $"\"{Application.ExecutablePath}\" --quiet";
+        var code = Run("/Create", "/F", "/SC", "MINUTE", "/MO", "5", "/IT", "/TN", TaskName, "/TR", tr);
+        if (code != 0) Log.Write($"vigía: schtasks devolvió {code}");
+    }
+
+    public static void Remove() => Run("/Delete", "/F", "/TN", TaskName);
+
+    private static int Run(params string[] args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd();
+        p.WaitForExit(15000);
+        return p.ExitCode;
+    }
+}
+
 internal static class Autostart
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -396,6 +431,7 @@ internal static class Autostart
             using var k = Registry.CurrentUser.CreateSubKey(RunKey);
             if (value) k.SetValue(Name, "\"" + Application.ExecutablePath + "\"");
             else k.DeleteValue(Name, throwOnMissingValue: false);
+            Watchdog.Sync();
         }
     }
 }

@@ -339,8 +339,16 @@ internal static class ConsoleIo
 
     [DllImport("kernel32.dll")] private static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
 
+    /// <summary>Solo se engancha a consolas vivas: si la consola se cierra estando enganchados, Windows cerraría también Relevo.</summary>
+    private static bool Alive(int pid)
+    {
+        try { using var pr = Process.GetProcessById(pid); return !pr.HasExited; }
+        catch { return false; }
+    }
+
     public static string? ReadTail(int pid, int lines)
     {
+        if (!Alive(pid)) return null;
         lock (Gate)
         {
             FreeConsole();
@@ -390,6 +398,7 @@ internal static class ConsoleIo
 
     private static bool Write(int pid, INPUT_RECORD[] records)
     {
+        if (!Alive(pid)) return false;
         lock (Gate)
         {
             FreeConsole();

@@ -13,6 +13,8 @@ internal static class Program
         using var mutex = new Mutex(true, @"Local\Relevo.SingleInstance", out var isNew);
         if (!isNew)
         {
+            if (args.Contains("--quiet")) return; // el vigía solo comprueba que siga abierta
+
             // Ya hay una instancia en la bandeja: pedirle que muestre su panel.
             try
             {
@@ -27,7 +29,7 @@ internal static class Program
         using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
 
         Demo.On = args.Contains("--demo");
-        if (!Demo.On) Migration.Run();
+        if (!Demo.On) { Migration.Run(); Watchdog.Sync(); }
         ApplicationConfiguration.Initialize();
         Application.ThreadException += (_, e) => Log.Write("UI: " + e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("fatal: " + e.ExceptionObject);

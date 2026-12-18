@@ -1,13 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace ClaudeBandeja.Shared;
+namespace Relevo.Shared;
 
 /// <summary>Rutas compartidas entre la app de bandeja y el medidor (statusline tap).</summary>
 public static class AppPaths
 {
     public static string Root =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClaudeBandeja");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Relevo");
 
     public static string UsageDir => Path.Combine(Root, "usage");
     public static string TapConfigFile => Path.Combine(Root, "tap.json");

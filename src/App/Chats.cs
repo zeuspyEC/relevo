@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 
-namespace ClaudeBandeja;
+namespace Relevo;
 
 /// <summary>Una conversación de Claude Code guardada en disco.</summary>
 internal sealed record ChatInfo(
@@ -124,8 +124,12 @@ internal static class ChatCatalog
         text = text.Trim();
         // Mensajes internos (comandos, recordatorios, salidas locales) no sirven como título.
         if (text.StartsWith('<') || text.StartsWith("Caveat:", StringComparison.Ordinal) ||
-            text.StartsWith("This session is being continued", StringComparison.Ordinal)) return null;
-        return string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            text.StartsWith("This session is being continued", StringComparison.Ordinal) ||
+            text.StartsWith("[Request interrupted", StringComparison.Ordinal)) return null;
+        text = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        // Mensajes sin contenido («.», «ok», «/login», «continua») no describen la conversación: se busca el siguiente.
+        if (text.Count(char.IsLetterOrDigit) < 4 || System.Text.RegularExpressions.Regex.IsMatch(text, @"^/\S+$")) return null;
+        return text;
     }
 
     private static bool IsTrue(JsonElement o, string name) =>

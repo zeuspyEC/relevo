@@ -1,6 +1,6 @@
-using ClaudeBandeja.Shared;
+using Relevo.Shared;
 
-namespace ClaudeBandeja;
+namespace Relevo;
 
 /// <summary>
 /// Ícono de bandeja + panel. Lee el consumo que guarda el medidor, avisa antes de llegar al límite
@@ -42,7 +42,7 @@ internal sealed class TrayApp : ApplicationContext, IRemoteBackend
 
         _icon = new NotifyIcon
         {
-            Text = "Claude Bandeja",
+            Text = "Relevo",
             ContextMenuStrip = menu,
             Visible = true,
         };
@@ -117,6 +117,7 @@ internal sealed class TrayApp : ApplicationContext, IRemoteBackend
             }
 
             _usage = _snap.Accounts.ToDictionary(a => a.Id, a => UsageInfo.Load(a.NormalizedDir));
+            if (!Demo.On) foreach (var a in _snap.Accounts) Meter.UpgradeIfStale(a.ConfigDir);
             _meters = _snap.Accounts.ToDictionary(a => a.Id, a => Meter.StateFor(a.ConfigDir));
             _sessions = ChatCatalog.Recent(3);
 
@@ -137,7 +138,7 @@ internal sealed class TrayApp : ApplicationContext, IRemoteBackend
     {
         var active = _snap.Active;
         double? pct = null;
-        string tip = "Claude Bandeja";
+        string tip = "Relevo";
         if (active is not null && _usage.TryGetValue(active.Id, out var u) && u is not null)
         {
             pct = u.FiveHour?.Effective;
@@ -344,7 +345,7 @@ internal sealed class TrayApp : ApplicationContext, IRemoteBackend
     }
 
     void IRemoteBackend.Notify(string message) =>
-        _panel.BeginInvoke(() => { _message = message; Notify("Claude Remoto", message, ToolTipIcon.Info); });
+        _panel.BeginInvoke(() => { _message = message; Notify("Relevo", message, ToolTipIcon.Info); });
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint flags);

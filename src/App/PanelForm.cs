@@ -1,6 +1,6 @@
 using System.Drawing.Drawing2D;
 
-namespace ClaudeBandeja;
+namespace Relevo;
 
 internal sealed record PanelState(
     AccountsSnapshot Snapshot,
@@ -42,7 +42,7 @@ internal sealed class PanelForm : Form
         BackColor = Theme.Bg;
         DoubleBuffered = true;
         KeyPreview = true;
-        Text = "Claude Bandeja";
+        Text = "Relevo";
         AutoScaleMode = AutoScaleMode.None;
     }
 
@@ -76,6 +76,16 @@ internal sealed class PanelForm : Form
         if (!Visible) return;
         Hide();
         HiddenAt = DateTime.Now;
+    }
+
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hWnd, string? app, string? idList);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // Barra de desplazamiento oscura (Windows 10 1809+); si no existe el tema, queda la normal.
+        try { SetWindowTheme(Handle, "DarkMode_Explorer", null); } catch { }
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -130,13 +140,13 @@ internal sealed class PanelForm : Form
         var y = S(14);
 
         // ── Encabezado
-        Controls.Add(new TextLabel("Cuentas de Claude", Theme.Title, Theme.Text)
-        { Bounds = new Rectangle(pad, y, inner - S(60), S(24)) });
-        var status = !st.Enabled ? "En pausa: sin avisos"
-            : st.Busy ? "Actualizando…"
-            : "Vigilando el consumo";
-        Controls.Add(new TextLabel(status, Theme.Small, st.Enabled ? Theme.Good : Theme.Muted)
-        { Bounds = new Rectangle(pad, y + S(25), inner - S(60), S(18)) });
+        Controls.Add(new LogoMark { Bounds = new Rectangle(pad - S(2), y, S(40), S(40)) });
+        Controls.Add(new Wordmark("RELEVO") { Bounds = new Rectangle(pad + S(44), y + S(1), inner - S(110), S(24)) });
+        var status = !st.Enabled ? "● en pausa · sin avisos"
+            : st.Busy ? "● actualizando…"
+            : "● vigilando el consumo";
+        Controls.Add(new TextLabel(status, Theme.Small, st.Enabled ? Theme.Cyan : Theme.Faint)
+        { Bounds = new Rectangle(pad + S(44), y + S(25), inner - S(110), S(16)) });
         var toggle = new ToggleSwitch { Checked = st.Enabled, Bounds = new Rectangle(W - pad - S(46), y + S(8), S(46), S(26)) };
         toggle.CheckedChanged += (_, _) => WatchToggled?.Invoke(toggle.Checked);
         Controls.Add(toggle);
@@ -158,7 +168,7 @@ internal sealed class PanelForm : Form
             st.Usage.TryGetValue(acct.Id, out var usage);
             var meter = st.Meters.TryGetValue(acct.Id, out var m) ? m : MeterState.NotConnected;
 
-            var card = new Card();
+            var card = new Card { Highlight = isActive };
             var cw = inner;
             var cy = S(12);
 
@@ -167,17 +177,17 @@ internal sealed class PanelForm : Form
 
             if (isActive)
             {
-                card.Controls.Add(new Badge("En uso") { Bounds = new Rectangle(cw - S(14) - S(70), cy - S(1), S(70), S(22)) });
+                card.Controls.Add(new Badge("EN USO") { Bounds = new Rectangle(cw - S(14) - S(64), cy - S(1), S(64), S(22)) });
             }
             else
             {
-                var use = new PillButton("Usar esta") { Bounds = new Rectangle(cw - S(14) - S(96), cy - S(3), S(96), S(28)), Enabled = !st.Busy };
+                var use = new PillButton("Usar") { Bounds = new Rectangle(cw - S(14) - S(70), cy - S(4), S(70), S(30)), Enabled = !st.Busy };
                 use.Click += (_, _) => UseAccount?.Invoke(acct);
                 card.Controls.Add(use);
             }
             cy += S(22);
 
-            var kind = acct.IsSystem ? "Inicio de sesión de Windows" : "Perfil de Orca";
+            var kind = acct.IsSystem ? "windows" : "orca";
             var sub = usage is null ? kind : $"{kind} · dato {Theme.Ago(usage.UpdatedAt)}";
             card.Controls.Add(new TextLabel(sub, Theme.Small, Theme.Muted)
             { Bounds = new Rectangle(S(14), cy, cw - S(28), S(18)) });
@@ -194,9 +204,9 @@ internal sealed class PanelForm : Form
             }
             else
             {
-                card.Controls.Add(new UsageBar("Sesión de 5 horas", usage.FiveHour) { Bounds = new Rectangle(S(14), cy, cw - S(28), S(30)) });
+                card.Controls.Add(new UsageBar("5 horas", usage.FiveHour) { Bounds = new Rectangle(S(14), cy, cw - S(28), S(30)) });
                 cy += S(38);
-                card.Controls.Add(new UsageBar("Semanal", usage.SevenDay) { Bounds = new Rectangle(S(14), cy, cw - S(28), S(30)) });
+                card.Controls.Add(new UsageBar("Semana", usage.SevenDay) { Bounds = new Rectangle(S(14), cy, cw - S(28), S(30)) });
                 cy += S(36);
             }
 
@@ -361,8 +371,18 @@ internal sealed class PanelForm : Form
         base.OnPaint(e);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var path = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), S(12));
-        using var pen = new Pen(Theme.Border);
+        using var pen = new Pen(Theme.Border2);
         e.Graphics.DrawPath(pen, path);
+        // Filo luminoso arriba, como un borde de neón.
+        using var top = new LinearGradientBrush(new RectangleF(0, 0, Width, 2), Color.FromArgb(0, Theme.Cyan), Color.FromArgb(0, Theme.Cyan), LinearGradientMode.Horizontal)
+        {
+            InterpolationColors = new ColorBlend
+            {
+                Colors = [Color.FromArgb(0, Theme.Blue), Color.FromArgb(220, Theme.Cyan), Color.FromArgb(0, Theme.Blue)],
+                Positions = [0f, 0.5f, 1f],
+            },
+        };
+        e.Graphics.FillRectangle(top, S(24), 0, Width - S(48), Math.Max(1, S(1) + 1));
     }
 
     private sealed class Badge : Control
@@ -373,19 +393,19 @@ internal sealed class PanelForm : Form
                      ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
             Text = text;
-            Font = Theme.Small;
+            Font = Theme.Label;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            using var path = Theme.Round(r, r.Height / 2);
-            using var fill = new SolidBrush(Color.FromArgb(40, Theme.Good));
-            using var pen = new Pen(Theme.Good);
+            using var path = Theme.Round(r, 6 * DeviceDpi / 96f);
+            using var fill = new SolidBrush(Color.FromArgb(22, Theme.Cyan));
+            using var pen = new Pen(Color.FromArgb(150, Theme.Cyan));
             e.Graphics.FillPath(fill, path);
             e.Graphics.DrawPath(pen, path);
-            TextRenderer.DrawText(e.Graphics, Text, Font, Rectangle.Round(r), Theme.Good,
+            TextRenderer.DrawText(e.Graphics, Text, Font, Rectangle.Round(r), Theme.Cyan,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }

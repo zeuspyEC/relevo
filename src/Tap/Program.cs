@@ -8,7 +8,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
-using ClaudeBandeja.Shared;
+using Relevo.Shared;
 
 var input = ReadAllStdin();
 var configDir = AppPaths.NormalizeConfigDir(Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR"));

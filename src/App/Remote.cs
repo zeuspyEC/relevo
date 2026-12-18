@@ -10,7 +10,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
-namespace ClaudeBandeja;
+namespace Relevo;
 
 /// <summary>Lo que el servidor necesita de la app de bandeja. Todo debe ser seguro entre hilos.</summary>
 internal interface IRemoteBackend
@@ -106,7 +106,7 @@ internal sealed class RemoteServer : IAsyncDisposable
         h["X-Content-Type-Options"] = "nosniff";
         h["Referrer-Policy"] = "no-referrer";
         h["X-Frame-Options"] = "DENY";
-        h["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'";
+        h["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'";
         h["Cache-Control"] = "no-store";
         return next();
     }
@@ -147,15 +147,29 @@ internal sealed class RemoteServer : IAsyncDisposable
             ["/app.css"] = ("web/app.css", "text/css; charset=utf-8"),
             ["/manifest.webmanifest"] = ("web/manifest.webmanifest", "application/manifest+json"),
             ["/icon.svg"] = ("web/icon.svg", "image/svg+xml"),
+            ["/fonts/SpaceGrotesk-Bold.ttf"] = ("web/fonts/SpaceGrotesk-Bold.ttf", "font/ttf"),
+            ["/fonts/SpaceGrotesk-Medium.ttf"] = ("web/fonts/SpaceGrotesk-Medium.ttf", "font/ttf"),
+            ["/fonts/JetBrainsMono-Regular.ttf"] = ("web/fonts/JetBrainsMono-Regular.ttf", "font/ttf"),
+            ["/fonts/JetBrainsMono-Bold.ttf"] = ("web/fonts/JetBrainsMono-Bold.ttf", "font/ttf"),
         };
+        // La app Android (sin secretos dentro): se instala abriendo esta dirección desde el celular.
+        app.MapGet("/relevo.apk", async ctx =>
+        {
+            var apk = Path.Combine(AppContext.BaseDirectory, "relevo.apk");
+            if (!File.Exists(apk)) { ctx.Response.StatusCode = 404; return; }
+            ctx.Response.ContentType = "application/vnd.android.package-archive";
+            ctx.Response.Headers.ContentDisposition = "attachment; filename=Relevo.apk";
+            await ctx.Response.SendFileAsync(apk);
+        });
         var asm = Assembly.GetExecutingAssembly();
         foreach (var (path, (res, type)) in files)
         {
             app.MapGet(path, async ctx =>
             {
-                await using var s = asm.GetManifestResourceStream(res);
+                await using var s = FontKit.OpenResource(res);
                 if (s is null) { ctx.Response.StatusCode = 404; return; }
                 ctx.Response.ContentType = type;
+                if (type.StartsWith("font/")) ctx.Response.Headers.CacheControl = "public, max-age=604800";
                 await s.CopyToAsync(ctx.Response.Body);
             });
         }
@@ -186,7 +200,7 @@ internal sealed class RemoteServer : IAsyncDisposable
                 };
             }).ToList();
 
-            var chats = ChatCatalog.Recent(40).Select(c => new
+            var chats = ChatCatalog.Recent(120).Select(c => new
             {
                 sessionId = c.SessionId,
                 title = c.Title,
@@ -197,7 +211,8 @@ internal sealed class RemoteServer : IAsyncDisposable
             }).ToList();
 
             var launches = Launcher.Recent.Take(10).Select(LaunchDto).ToList();
-            return Results.Json(new { pc = Demo.On ? "MI-PC" : Environment.MachineName, error = snap.Error, accounts, chats, launches });
+            var apk = File.Exists(Path.Combine(AppContext.BaseDirectory, "relevo.apk"));
+            return Results.Json(new { pc = Demo.On ? "MI-PC" : Environment.MachineName, error = snap.Error, apk, accounts, chats, launches });
         });
 
         app.MapPost("/api/select", async (SelectBody body) =>

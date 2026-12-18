@@ -4,8 +4,8 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>ClaudeBandeja.Medidor</AssemblyName>
-    <RootNamespace>ClaudeBandeja.Tap</RootNamespace>
+    <AssemblyName>Relevo.Medidor</AssemblyName>
+    <RootNamespace>Relevo.Tap</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TieredPGO>true</TieredPGO>
     <SatelliteResourceLanguages>es</SatelliteResourceLanguages>

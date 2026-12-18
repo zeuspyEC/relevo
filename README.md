@@ -1,10 +1,10 @@
 <div align="center">
 
-# Claude Remoto
+# Relevo
 
 **Retoma cualquiera de tus conversaciones de Claude Code desde el celular, estés donde estés.**
-Una app de bandeja para Windows que vigila el consumo de tus cuentas, y una app web para el celular
-que abre la conversación que elijas en tu PC con **Remote Control** activado.
+Una app de bandeja para Windows que vigila el consumo de tus cuentas, y una app Android que abre
+la conversación que elijas en tu PC con **Remote Control** activado. Desde casa o desde otra ciudad.
 
 ![Portada](docs/portada.png)
 
@@ -24,7 +24,7 @@ en el celular. El problema es que hay que **iniciarla en la PC**. Si estás fuer
 continuar otro proyecto, o tu cuenta llegó al límite y quieres seguir con otra, necesitas estar frente al
 teclado.
 
-**Claude Remoto** resuelve eso:
+**Relevo** resuelve eso:
 
 1. Desde el celular ves tus cuentas, su consumo y **todas tus conversaciones**.
 2. Tocas una, eliges con qué cuenta seguir y pulsas **Iniciar en la PC**.
@@ -47,7 +47,7 @@ teclado.
 | **Entre cuentas** | Si la conversación es de otra cuenta, confirma el aviso oficial de Claude Code «Copy to … and continue» (solo si lo autorizas). |
 | **Fuera de casa** | El celular se conecta por **Tailscale**: cifrado, sin abrir puertos en el router, desde cualquier red. |
 | **Siempre lista** | Arranca con Windows y evita que la PC se suspenda mientras el acceso del celular está activo. |
-| **Modo demo** | `ClaudeBandeja.exe --demo` oculta correos, títulos, nombre del equipo e IP para hacer capturas públicas. |
+| **Modo demo** | `Relevo.exe --demo` oculta correos, títulos, nombre del equipo e IP para hacer capturas públicas. |
 
 <div align="center">
 <img src="docs/panel-escritorio.png" width="330" alt="Panel de la bandeja">
@@ -60,9 +60,9 @@ teclado.
 ```mermaid
 flowchart LR
     subgraph PC["Tu PC (Windows)"]
-        CC["Claude Code<br/>(cada cuenta)"] -- "statusLine (JSON con rate_limits)" --> M["Medidor<br/>ClaudeBandeja.Medidor.exe"]
+        CC["Claude Code<br/>(cada cuenta)"] -- "statusLine (JSON con rate_limits)" --> M["Medidor<br/>Relevo.Medidor.exe"]
         M -- "reenvía igual" --> O["statusLine anterior<br/>(p. ej. el de Orca)"]
-        M -- "usage/*.json" --> B["Bandeja<br/>ClaudeBandeja.exe"]
+        M -- "usage/*.json" --> B["Bandeja<br/>Relevo.exe"]
         P["~/.claude/projects/*.jsonl"] --> B
         B -- "orca account list/select" --> OR["Orca CLI"]
         B -- "claude --resume … --remote-control" --> K["Consola con Claude Code"]
@@ -95,17 +95,36 @@ flowchart LR
 ## Instalación
 
 ```powershell
-git clone https://github.com/<tu-usuario>/claude-remoto.git
-cd claude-remoto
+git clone https://github.com/<tu-usuario>/relevo.git
+cd relevo
 powershell -ExecutionPolicy Bypass -File build.ps1
-.\dist\ClaudeBandeja.exe
+.\dist\Relevo.exe
 ```
 
 1. Haz clic en el ícono de la bandeja → **Conectar medidor de consumo**.
 2. Activa **Iniciar con Windows**.
 3. En **Celular**, activa el interruptor y pulsa **Mostrar QR**.
-4. En el celular (con Tailscale conectado), escanea el QR y luego, en el menú de Chrome,
-   elige **Añadir a pantalla de inicio**. La clave queda guardada: no tendrás que volver a escanear.
+4. En el celular (con Tailscale conectado), escanea el QR con la cámara y toca **Instalar** para bajar
+   la app Android desde tu propia PC. Ábrela, pulsa **Escanear QR de la PC** y listo: queda emparejada.
+
+### App Android
+
+La APK es una envoltura nativa mínima (`android/`): escáner de QR de Google Play services, pantalla
+completa, aviso «No llego a tu PC» con acceso directo a Tailscale, y los enlaces de Remote Control se
+abren en la app de Claude. La interfaz la sirve tu PC, así que se actualiza sola con la app de escritorio.
+
+```powershell
+cd android
+gradle assembleRelease      # JDK 17 + Android SDK 34
+cd ..
+.\build.ps1                 # copia la APK a dist\relevo.apk y la PC la ofrece en /relevo.apk
+```
+
+### Fuera de casa
+
+El celular llega a la PC por **Tailscale** (WireGuard), con datos móviles o cualquier Wi‑Fi, sin abrir
+puertos. Solo hace falta que la PC esté encendida con sesión iniciada (Relevo arranca con Windows y
+evita la suspensión) y que Tailscale esté activo en ambos.
 
 La primera vez, Windows puede pedir permiso de firewall para que el celular llegue a la PC por Tailscale.
 
@@ -113,11 +132,11 @@ La primera vez, Windows puede pedir permiso de firewall para que el celular lleg
 
 - Nada sale de tus dispositivos: no hay servidores de terceros. El celular habla directamente con tu PC
   por la red privada de Tailscale.
-- La clave de emparejamiento se guarda en `%LOCALAPPDATA%\ClaudeBandeja\settings.json`. **Nueva clave**
+- La clave de emparejamiento se guarda en `%LOCALAPPDATA%\Relevo\settings.json`. **Nueva clave**
   invalida al instante todos los celulares emparejados.
 - La app no lee ni guarda credenciales de Claude. Usa el binario oficial de Claude Code y su inicio de
   sesión, sin modificarlos.
-- Registro de actividad en `%LOCALAPPDATA%\ClaudeBandeja\bandeja.log`.
+- Registro de actividad en `%LOCALAPPDATA%\Relevo\bandeja.log`.
 
 ## Lo que hace y lo que no
 
@@ -143,6 +162,7 @@ src/
 │  ├─ Chats.cs     Catálogo de conversaciones
 │  └─ web/         App web (HTML/CSS/JS sin dependencias)
 ├─ Tap/            Medidor que se engancha al statusLine
+android/           App Android (escáner QR + WebView)
 └─ Shared/         Rutas compartidas
 ```
 

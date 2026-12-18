@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace ClaudeBandeja;
+namespace Relevo;
 
 /// <summary>Una sesión abierta con Remote Control desde la bandeja o desde el celular.</summary>
 internal sealed class Launch

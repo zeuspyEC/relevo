@@ -1,15 +1,24 @@
 'use strict';
-// Claude Remoto: app del celular. Habla solo con el servidor de la bandeja en tu PC.
+// Relevo: app del celular. Habla solo con el servidor de la bandeja en tu PC (por Tailscale).
 
-const KEY = 'claudeRemoto.key';
+const KEY = 'relevo.key';
+const OLD_KEY = 'claudeRemoto.key';
 const $ = (id) => document.getElementById(id);
+const native = window.RelevoNative || null;          // puente de la app Android, si existe
+const inApp = !!native || /RelevoApp/.test(navigator.userAgent);
+const ACCENTS = ['#38E1FF', '#7C8CFF', '#EAF6FF', '#FFB547'];
+const PAGE = 25;
+
 let state = null;
 let current = null;      // conversación abierta en la hoja
 let chosenAccount = null;
-let polling = new Set();
+let shown = PAGE;
+const polling = new Set();
 
 // ── Emparejamiento: la clave llega en el QR como #k=...
 (function readKeyFromHash() {
+  if (!localStorage.getItem(KEY) && localStorage.getItem(OLD_KEY)) localStorage.setItem(KEY, localStorage.getItem(OLD_KEY));
+  localStorage.removeItem(OLD_KEY);
   const m = location.hash.match(/k=([A-Za-z0-9_-]{16,})/);
   if (m) {
     localStorage.setItem(KEY, m[1]);
@@ -26,45 +35,67 @@ async function api(path, options) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(opts.body);
   }
-  const res = await fetch(path, opts);
-  if (res.status === 401) { localStorage.removeItem(KEY); showPair('La clave ya no es válida. Vuelve a escanear el QR.'); throw new Error('401'); }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  let res;
+  try { res = await fetch(path, Object.assign(opts, { signal: ctrl.signal })); }
+  catch { throw new Error('offline'); }
+  finally { clearTimeout(timer); }
+  if (res.status === 401) {
+    localStorage.removeItem(KEY);
+    if (native && native.unpair) native.unpair();
+    showPair('La clave ya no es válida');
+    throw new Error('401');
+  }
   if (res.status === 429) throw new Error('Demasiados intentos fallidos. Espera 15 minutos.');
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
   return data;
 }
 
-// ── Utilidades de interfaz
+// ── Utilidades
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? '' : v);
   }
   for (const c of children.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : String(c));
   return el;
 }
+function svg(markup, cls) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true');
+  if (cls) s.setAttribute('class', cls);
+  s.innerHTML = markup;
+  return s;
+}
 
 function ago(ms) {
   const s = (Date.now() - ms) / 1000;
-  if (s < 60) return 'hace unos segundos';
-  if (s < 3600) return 'hace ' + Math.floor(s / 60) + ' min';
-  if (s < 86400) return 'hace ' + Math.floor(s / 3600) + ' h';
-  return 'hace ' + Math.floor(s / 86400) + ' d';
+  if (s < 60) return 'ahora';
+  if (s < 3600) return Math.floor(s / 60) + ' min';
+  if (s < 86400) return Math.floor(s / 3600) + ' h';
+  return Math.floor(s / 86400) + ' d';
 }
-
 function when(ms) {
   const d = new Date(ms), now = new Date();
   const hm = d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
   const tomorrow = new Date(now); tomorrow.setDate(now.getDate() + 1);
   if (d.toDateString() === now.toDateString()) return 'hoy ' + hm;
   if (d.toDateString() === tomorrow.toDateString()) return 'mañana ' + hm;
-  return d.toLocaleDateString('es', { weekday: 'short', day: 'numeric' }) + ' ' + hm;
+  return d.toLocaleDateString('es', { weekday: 'short', day: 'numeric' }).replace('.', '') + ' ' + hm;
 }
-
 function short(label) { return label && label.includes('@') ? label.slice(0, label.indexOf('@')) : (label || '—'); }
+function initials(label) { const s = short(label).replace(/[^A-Za-z0-9]/g, ''); return (s.slice(0, 2) || '??').toUpperCase(); }
+function accent(id) {
+  const i = state ? state.accounts.findIndex(a => a.id === id) : -1;
+  return i >= 0 ? ACCENTS[i % ACCENTS.length] : '#5B7091';
+}
+function pctOf(w) { return w && w.pct != null ? w.pct : null; }
 
 function toast(msg) {
   const t = $('toast');
@@ -73,37 +104,48 @@ function toast(msg) {
   toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
 }
 
-function bar(title, w) {
-  const pct = w && w.pct != null ? w.pct : null;
-  const cls = pct == null ? '' : pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : '';
-  const detail = pct == null ? 'sin dato' : Math.round(pct) + '%' + (w.resetsAt ? ' · reinicia ' + when(w.resetsAt) : '');
-  return h('div', { class: 'bar' },
-    h('div', { class: 'bar-label' }, h('span', {}, title), h('b', {}, detail)),
-    h('div', { class: 'track' }, h('div', { class: 'fill ' + cls, style: 'width:' + Math.min(100, pct || 0) + '%' })));
+function setPc(text, mode) {
+  $('pc-text').textContent = text;
+  $('pc').className = 'pc' + (mode ? ' ' + mode : '');
+}
+
+function meter(title, w) {
+  const pct = pctOf(w);
+  const cls = pct == null ? '' : pct >= 90 ? ' bad' : pct >= 70 ? ' warn' : '';
+  return h('div', { class: 'meter' + cls },
+    h('div', { class: 'k' }, h('span', {}, title)),
+    h('div', { class: 'v' }, pct == null ? '—' : Math.round(pct), pct == null ? null : h('small', {}, '%')),
+    h('div', { class: 'seg' }, h('i', { style: 'width:' + Math.min(100, pct || 0) + '%' })),
+    h('div', { class: 'reset' }, w && w.resetsAt ? '↻ ' + when(w.resetsAt) : 'sin dato'));
 }
 
 // ── Vistas
 function showPair(msg) {
   $('pair').hidden = false; $('main').hidden = true;
-  $('pc').textContent = msg || 'Sin emparejar';
+  setPc(msg || 'Sin emparejar', 'off');
 }
 
 function render() {
   if (!state) return;
   $('pair').hidden = true; $('main').hidden = false;
-  $('pc').textContent = 'PC: ' + state.pc;
+  setPc(state.pc + ' · en línea', 'on');
   $('error').hidden = !state.error; $('error').textContent = state.error || '';
+  $('get-app').hidden = inApp || !state.apk;
 
   const acc = $('accounts'); acc.replaceChildren();
   for (const a of state.accounts) {
-    acc.append(h('div', { class: 'card' },
-      h('div', { class: 'card-head' },
-        h('div', { class: 'name' }, a.label),
-        a.active ? h('span', { class: 'badge' }, 'En uso')
-                 : h('button', { onclick: () => selectAccount(a) }, 'Usar esta')),
-      h('p', { class: 'muted' }, (a.isSystem ? 'Sesión de Windows' : 'Perfil de Orca') + (a.updatedAt ? ' · dato ' + ago(a.updatedAt) : '')),
-      a.fiveHour || a.sevenDay ? [bar('Sesión de 5 horas', a.fiveHour), bar('Semanal', a.sevenDay)]
-                               : h('p', { class: 'muted' }, 'Sin datos todavía.')));
+    const color = accent(a.id);
+    acc.append(h('div', { class: 'acct' + (a.active ? ' active' : '') },
+      h('div', { class: 'acct-head' },
+        h('div', { class: 'avatar', style: 'background:' + color + ';box-shadow:0 0 14px ' + color + '55' }, initials(a.label)),
+        h('div', { class: 'who' },
+          h('div', { class: 'name' }, a.label),
+          h('div', { class: 'sub' }, (a.isSystem ? 'windows' : 'orca') + (a.updatedAt ? ' · dato ' + ago(a.updatedAt) : ''))),
+        a.active ? h('span', { class: 'tag' }, 'EN USO')
+                 : h('button', { class: 'btn-sm', onclick: () => selectAccount(a) }, 'Usar')),
+      a.fiveHour || a.sevenDay
+        ? h('div', { class: 'meters' }, meter('5 HORAS', a.fiveHour), meter('SEMANA', a.sevenDay))
+        : h('div', { class: 'nodata' }, 'Sin datos todavía: abre Claude Code con esta cuenta.')));
   }
 
   const lw = $('launches-wrap'), ll = $('launches');
@@ -117,25 +159,32 @@ function render() {
 function renderChats() {
   const q = $('search').value.trim().toLowerCase();
   const list = $('chats'); list.replaceChildren();
-  const chats = state.chats.filter(c => !q || c.title.toLowerCase().includes(q) || (c.folder || '').toLowerCase().includes(q));
-  if (chats.length === 0) { list.append(h('div', { class: 'empty' }, q ? 'Sin resultados.' : 'No hay conversaciones.')); return; }
-  for (const c of chats) {
+  const all = state.chats.filter(c => !q || c.title.toLowerCase().includes(q) || (c.folder || '').toLowerCase().includes(q));
+  $('count').textContent = all.length ? String(all.length).padStart(2, '0') : '';
+  if (all.length === 0) { list.append(h('div', { class: 'empty' }, q ? 'Sin resultados para «' + q + '».' : 'Aún no hay conversaciones de Claude Code en esta PC.')); return; }
+  for (const c of all.slice(0, shown)) {
     const owner = state.accounts.find(a => a.id === c.ownerId);
     list.append(h('button', { class: 'chat', onclick: () => openSheet(c) },
-      h('div', { class: 't' }, c.title),
-      h('div', { class: 'm' },
-        c.activeNow ? h('span', { class: 'dot' }) : null,
-        h('span', {}, [c.activeNow ? 'activa ahora' : null, c.folder, owner ? short(owner.label) : 'otra cuenta', c.activeNow ? null : ago(c.lastActivity)]
-          .filter(Boolean).join(' · ')))));
+      h('span', { class: 'rail', style: 'background:' + accent(c.ownerId) + ';box-shadow:0 0 8px ' + accent(c.ownerId) + '88' }),
+      h('span', { class: 'body' },
+        h('span', { class: 't' }, c.title),
+        h('span', { class: 'm' },
+          c.activeNow ? h('span', { class: 'live' }, 'activa') : null,
+          h('span', { class: 'folder' }, c.folder),
+          h('span', {}, '· ' + (owner ? short(owner.label) : 'otra cuenta')),
+          c.activeNow ? null : h('span', {}, '· ' + ago(c.lastActivity)))),
+      svg('<path d="m9 6 6 6-6 6"/>', 'chev')));
   }
+  if (all.length > shown) list.append(h('button', { class: 'ghost more', onclick: () => { shown += PAGE; renderChats(); } }, 'Ver más (' + (all.length - shown) + ')'));
 }
 
-const STEPS = { starting: 1, 'trust-needed': 1, 'copy-needed': 1, copying: 2, ready: 3, remote: 4, closed: 0, error: 0 };
+const STEP_OF = { starting: 1, 'trust-needed': 1, 'copy-needed': 1, copying: 2, ready: 3, remote: 4 };
+const STEP_NAMES = ['ABRIR', 'COPIAR', 'CARGAR', 'REMOTO'];
 const TEXT = {
   starting: 'Abriendo Claude Code en la PC…',
   copying: 'Copiando la conversación a la cuenta…',
   ready: 'Conversación cargada, activando Remote Control…',
-  remote: 'Remote Control activo.',
+  remote: 'Remote Control activo. Sigue desde la app de Claude.',
   'copy-needed': 'Claude pide confirmar la copia en la PC.',
   'trust-needed': 'Claude pide confiar en la carpeta en la PC.',
   closed: 'La consola se cerró.',
@@ -143,21 +192,25 @@ const TEXT = {
 };
 
 function launchCard(l) {
-  const n = STEPS[l.status] || 0;
+  const n = STEP_OF[l.status] || 0;
   const failed = l.status === 'error' || l.status === 'closed';
-  return h('div', { class: 'card launch', id: 'launch-' + l.id },
-    h('div', { class: 'card-head' },
-      h('div', { class: 'name' }, l.title),
-      l.status === 'remote' ? h('span', { class: 'badge' }, 'Remoto') : h('span', { class: 'badge live' }, failed ? 'Detenido' : 'En curso')),
-    h('p', { class: 'muted' }, short(l.account) + ' · ' + ago(l.startedAt)),
-    h('div', { class: 'steps' }, [1, 2, 3, 4].map(i => h('span', { class: failed ? 'err' : (i <= n ? 'on' : '') }))),
+  return h('div', { class: 'launch' + (failed ? ' failed' : ''), id: 'launch-' + l.id },
+    h('div', { class: 't' }, l.title),
+    h('div', { class: 'meta' }, short(l.account) + ' · ' + ago(l.startedAt)),
+    h('div', { class: 'track4' }, STEP_NAMES.map((name, i) =>
+      h('div', { class: failed ? (i < Math.max(n, 1) ? 'err' : '') : (i + 1 < n || l.status === 'remote' ? 'on' : i + 1 === n ? 'on now' : '') }, name))),
     h('div', { class: 'status' }, l.detail || TEXT[l.status] || l.status),
     l.link ? h('div', { class: 'actions' },
-      h('a', { class: 'primary', href: l.link, target: '_blank', rel: 'noopener' }, 'Abrir en Claude'),
-      h('button', { onclick: () => copy(l.link) }, 'Copiar enlace')) : null);
+      h('a', { class: 'primary', href: l.link, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, l.link) }, 'Abrir en Claude'),
+      h('button', { class: 'ghost', onclick: () => copy(l.link) }, 'Copiar')) : null);
+}
+
+function openExternal(e, url) {
+  if (native && native.open) { e.preventDefault(); native.open(url); }
 }
 
 async function copy(text) {
+  if (native && native.copy) { native.copy(text); toast('Enlace copiado'); return; }
   try { await navigator.clipboard.writeText(text); toast('Enlace copiado'); }
   catch { prompt('Copia el enlace:', text); }
 }
@@ -166,13 +219,13 @@ async function copy(text) {
 function openSheet(chat) {
   current = chat;
   const owner = state.accounts.find(a => a.id === chat.ownerId);
-  const usable = (a) => !(a.fiveHour && a.fiveHour.pct >= 100) && !(a.sevenDay && a.sevenDay.pct >= 100);
+  const usable = (a) => !(pctOf(a.fiveHour) >= 100) && !(pctOf(a.sevenDay) >= 100);
   // Por defecto: la cuenta dueña si aún tiene cupo (no hace falta copiar); si no, la que tenga más margen.
   chosenAccount = owner && usable(owner) ? owner
-    : state.accounts.slice().sort((x, y) => ((x.fiveHour && x.fiveHour.pct) || 0) - ((y.fiveHour && y.fiveHour.pct) || 0))[0];
+    : state.accounts.slice().sort((x, y) => (pctOf(x.fiveHour) || 0) - (pctOf(y.fiveHour) || 0))[0];
 
   $('sheet-title').textContent = chat.title;
-  $('sheet-sub').textContent = chat.folder + ' · ' + (owner ? 'creada con ' + short(owner.label) : 'cuenta desconocida') + ' · ' + ago(chat.lastActivity);
+  $('sheet-sub').textContent = chat.folder + ' · ' + (owner ? 'de ' + short(owner.label) : 'cuenta desconocida') + ' · ' + ago(chat.lastActivity);
   renderSheetAccounts();
   $('sheet').hidden = false;
 }
@@ -180,19 +233,25 @@ function openSheet(chat) {
 function renderSheetAccounts() {
   const box = $('sheet-accounts'); box.replaceChildren();
   for (const a of state.accounts) {
-    const pct = a.fiveHour && a.fiveHour.pct != null ? Math.round(a.fiveHour.pct) + '% (5 h)' : 'sin dato';
-    const full = (a.fiveHour && a.fiveHour.pct >= 100) || (a.sevenDay && a.sevenDay.pct >= 100);
-    box.append(h('label', { class: 'option' + (chosenAccount && chosenAccount.id === a.id ? ' sel' : '') },
-      h('input', { type: 'radio', name: 'acct', checked: chosenAccount && chosenAccount.id === a.id, onchange: () => { chosenAccount = a; renderSheetAccounts(); } }),
+    const p5 = pctOf(a.fiveHour), p7 = pctOf(a.sevenDay);
+    const full = p5 >= 100 || p7 >= 100;
+    const sel = chosenAccount && chosenAccount.id === a.id;
+    box.append(h('label', { class: 'option' + (sel ? ' sel' : '') },
+      h('input', { type: 'radio', name: 'acct', checked: sel, onchange: () => { chosenAccount = a; renderSheetAccounts(); } }),
+      h('span', { class: 'radio' }),
+      h('div', { class: 'avatar', style: 'background:' + accent(a.id) }, initials(a.label)),
       h('div', { class: 'grow' },
         h('div', { class: 'name' }, a.label),
-        h('div', { class: 'muted' }, pct + (full ? ' · límite alcanzado' : '') + (current.ownerId === a.id ? ' · dueña' : '')))));
+        h('div', { class: 'mini' },
+          '5h ' + (p5 == null ? '—' : Math.round(p5) + '%') + ' · sem ' + (p7 == null ? '—' : Math.round(p7) + '%'),
+          full ? h('span', { class: 'full' }, ' · al límite') : null,
+          current.ownerId === a.id ? h('span', { class: 'own' }, ' · dueña') : null))));
   }
   const needsCopy = !chosenAccount || current.ownerId !== chosenAccount.id;
   $('sheet-copy').hidden = !needsCopy;
   const warn = $('sheet-warn');
   warn.hidden = !current.activeNow;
-  warn.textContent = current.activeNow ? 'Esta conversación tuvo actividad hace menos de 2 minutos: puede que siga abierta en otra ventana de la PC.' : '';
+  warn.textContent = current.activeNow ? 'Tuvo actividad hace menos de 2 minutos: puede que siga abierta en otra ventana de la PC.' : '';
 }
 
 function closeSheet() { $('sheet').hidden = true; current = null; }
@@ -212,7 +271,7 @@ async function startRemote() {
     render();
     poll(l.id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  } catch (e) { if (e.message !== '401') toast(e.message); }
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
   finally { btn.disabled = false; }
 }
 
@@ -226,9 +285,13 @@ function poll(id) {
       if (i >= 0) state.launches[i] = l; else state.launches.unshift(l);
       const el = document.getElementById('launch-' + id);
       if (el) el.replaceWith(launchCard(l)); else render();
-      if (l.status === 'remote') { toast('Listo: pulsa «Abrir en Claude»'); polling.delete(id); return; }
+      if (l.status === 'remote') {
+        toast('Listo: pulsa «Abrir en Claude»');
+        if (native && native.vibrate) native.vibrate();
+        polling.delete(id); return;
+      }
       if (l.status === 'error' || l.status === 'closed') { polling.delete(id); return; }
-    } catch (e) { /* reintenta */ }
+    } catch (e) { if (e.message === '401') { polling.delete(id); return; } }
     setTimeout(tick, 1500);
   };
   tick();
@@ -239,7 +302,7 @@ async function selectAccount(a) {
     await api('/api/select', { method: 'POST', body: { accountId: a.id } });
     toast('Cuenta en uso: ' + short(a.label));
     await load();
-  } catch (e) { if (e.message !== '401') toast(e.message); }
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
 }
 
 async function load() {
@@ -250,16 +313,20 @@ async function load() {
     render();
     for (const l of state.launches) if (!['remote', 'error', 'closed'].includes(l.status)) poll(l.id);
   } catch (e) {
-    if (e.message !== '401') $('pc').textContent = 'Sin conexión con la PC: ' + e.message;
+    if (e.message === 'offline') {
+      setPc('PC fuera de alcance · ¿Tailscale activo?', 'off');
+      if (native && native.offline) native.offline();
+    } else if (e.message !== '401') setPc(e.message, 'off');
   } finally { btn.classList.remove('spin'); }
 }
 
 // ── Eventos
 $('refresh').addEventListener('click', load);
-$('search').addEventListener('input', () => state && renderChats());
+$('search').addEventListener('input', () => { shown = PAGE; if (state) renderChats(); });
 $('sheet-cancel').addEventListener('click', closeSheet);
 $('sheet-go').addEventListener('click', startRemote);
 $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
 $('pair-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const v = $('pair-key').value.trim();
@@ -267,5 +334,6 @@ $('pair-form').addEventListener('submit', (e) => {
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(() => { if (!document.hidden && key()) load(); }, 15000);
+window.relevoReload = load; // la app Android lo llama al volver a primer plano
 
 load();

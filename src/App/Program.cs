@@ -1,8 +1,8 @@
-namespace ClaudeBandeja;
+namespace Relevo;
 
 internal static class Program
 {
-    private const string ShowEventName = @"Local\ClaudeBandeja.ShowPanel";
+    private const string ShowEventName = @"Local\Relevo.ShowPanel";
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(int processId);
@@ -10,7 +10,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        using var mutex = new Mutex(true, @"Local\ClaudeBandeja.SingleInstance", out var isNew);
+        using var mutex = new Mutex(true, @"Local\Relevo.SingleInstance", out var isNew);
         if (!isNew)
         {
             // Ya hay una instancia en la bandeja: pedirle que muestre su panel.
@@ -27,6 +27,7 @@ internal static class Program
         using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
 
         Demo.On = args.Contains("--demo");
+        if (!Demo.On) Migration.Run();
         ApplicationConfiguration.Initialize();
         Application.ThreadException += (_, e) => Log.Write("UI: " + e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("fatal: " + e.ExceptionObject);

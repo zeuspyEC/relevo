@@ -5,8 +5,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>ClaudeBandeja</AssemblyName>
-    <RootNamespace>ClaudeBandeja</RootNamespace>
+    <AssemblyName>Relevo</AssemblyName>
+    <RootNamespace>Relevo</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>es</SatelliteResourceLanguages>
     <Version>1.0.0</Version>

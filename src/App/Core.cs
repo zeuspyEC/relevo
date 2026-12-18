@@ -3,10 +3,10 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using ClaudeBandeja.Shared;
+using Relevo.Shared;
 using Microsoft.Win32;
 
-namespace ClaudeBandeja;
+namespace Relevo;
 
 internal static class Log
 {
@@ -240,7 +240,7 @@ internal static class Meter
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static string ExePath => Path.Combine(AppContext.BaseDirectory, "ClaudeBandeja.Medidor.exe");
+    public static string ExePath => Path.Combine(AppContext.BaseDirectory, "Relevo.Medidor.exe");
 
     public static string Command
     {
@@ -260,7 +260,22 @@ internal static class Meter
         settings["statusLine"]?["command"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
     private static bool IsOurs(string? cmd) =>
-        cmd is not null && cmd.Contains("ClaudeBandeja.Medidor.exe", StringComparison.OrdinalIgnoreCase);
+        cmd is not null && (cmd.Contains("Relevo.Medidor.exe", StringComparison.OrdinalIgnoreCase) ||
+                            cmd.Contains("ClaudeBandeja.Medidor.exe", StringComparison.OrdinalIgnoreCase)); // nombre anterior
+
+    /// <summary>Si el statusLine apunta a una versión anterior del medidor, lo actualiza.</summary>
+    public static bool UpgradeIfStale(string configDir)
+    {
+        try
+        {
+            var current = CurrentCommand(ReadJson(SettingsPath(configDir)));
+            if (!IsOurs(current) || current == Command || !File.Exists(ExePath)) return false;
+            Connect(configDir);
+            Log.Write("medidor actualizado en " + configDir);
+            return true;
+        }
+        catch (Exception ex) { Log.Write("upgrade medidor: " + ex.Message); return false; }
+    }
 
     public static MeterState StateFor(string configDir)
     {
@@ -274,7 +289,7 @@ internal static class Meter
     /// </summary>
     public static void Connect(string configDir)
     {
-        if (!File.Exists(ExePath)) throw new FileNotFoundException("Falta ClaudeBandeja.Medidor.exe junto a la app.", ExePath);
+        if (!File.Exists(ExePath)) throw new FileNotFoundException("Falta Relevo.Medidor.exe junto a la app.", ExePath);
         var path = SettingsPath(configDir);
         var settings = ReadJson(path);
         var current = CurrentCommand(settings);
@@ -334,10 +349,40 @@ internal static class Meter
 
 // ───────────────────────── Inicio con Windows ─────────────────────────
 
+internal static class Migration
+{
+    /// <summary>Trae datos e inicio con Windows de la versión anterior («ClaudeBandeja»).</summary>
+    public static void Run()
+    {
+        try
+        {
+            var legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClaudeBandeja");
+            if (Directory.Exists(legacy) && !Directory.Exists(AppPaths.Root))
+            {
+                Directory.Move(legacy, AppPaths.Root);
+                Log.Write("datos migrados desde ClaudeBandeja");
+            }
+        }
+        catch (Exception ex) { Log.Write("migración de datos: " + ex.Message); }
+        try { Autostart.Migrate(); } catch (Exception ex) { Log.Write("migración de inicio: " + ex.Message); }
+    }
+}
+
 internal static class Autostart
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string Name = "ClaudeBandeja";
+    private const string Name = "Relevo";
+    private const string LegacyName = "ClaudeBandeja";
+
+    /// <summary>Si había una entrada del nombre anterior, la cambia por la del exe actual.</summary>
+    public static void Migrate()
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+        if (k?.GetValue(LegacyName) is null) return;
+        k.DeleteValue(LegacyName, throwOnMissingValue: false);
+        k.SetValue(Name, "\"" + Application.ExecutablePath + "\"");
+        Log.Write("inicio con Windows migrado a Relevo");
+    }
 
     public static bool Enabled
     {

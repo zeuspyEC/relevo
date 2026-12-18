@@ -148,8 +148,10 @@ function render() {
                  : h('button', { class: 'btn-sm', onclick: () => selectAccount(a) }, 'Usar')),
       a.fiveHour || a.sevenDay
         ? h('div', { class: 'meters' }, meter('5 HORAS', a.fiveHour), meter('SEMANA', a.sevenDay))
-        : h('div', { class: 'nodata' }, 'Sin datos todavía: abre Claude Code con esta cuenta.')));
+        : h('div', { class: 'nodata' }, 'Sin datos todavía: abre Claude Code con esta cuenta.'),
+      paceRow(a.pace)));
   }
+  renderQueue();
 
   const lw = $('launches-wrap'), ll = $('launches');
   ll.replaceChildren();
@@ -157,6 +159,61 @@ function render() {
   for (const l of state.launches) ll.append(launchCard(l));
 
   renderChats();
+}
+
+// ── Ritmo: con qué velocidad se está gastando cada ventana y cuándo llegaría al límite
+function paceRow(p) {
+  if (!p) return null;
+  // Lo semanal manda; la ventana de 5 h solo se muestra si está por agotarse antes de reiniciarse.
+  const w = p.sevenDay, f = p.fiveHour;
+  const pick = f && (f.level === 'over' || f.level === 'full') && !(w && (w.level === 'over' || w.level === 'full')) ? ['5 H', f] : w ? ['SEMANA', w] : f ? ['5 H', f] : null;
+  if (!pick) return null;
+  const [name, x] = pick;
+  return h('div', { class: 'pace ' + x.level },
+    h('span', { class: 'pace-k' }, 'RITMO · ' + name),
+    h('span', { class: 'pace-t' }, x.message));
+}
+
+// ── Cola de tareas
+const QSTATUS = { pending: 'EN COLA', running: 'EN CURSO', done: 'LISTA', attention: 'REVISAR', failed: 'FALLÓ', cancelled: 'CANCELADA' };
+function renderQueue() {
+  const q = state.queue || [];
+  $('queue-wrap').hidden = q.length === 0;
+  const open = q.filter(t => t.status === 'pending' || t.status === 'running').length;
+  $('queue-count').textContent = open ? open + ' activa' + (open === 1 ? '' : 's') : '';
+  const box = $('queue'); box.replaceChildren();
+  for (const t of q) box.append(queueCard(t));
+}
+function queueCard(t) {
+  const meta = [short(t.account), t.folder, t.branch, t.model ? t.model.toUpperCase() : null].filter(Boolean).join(' · ');
+  const link = t.launch && t.launch.link;
+  const btns = [];
+  if (t.status === 'pending') {
+    btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'up'), 'aria-label': 'Subir en la cola' }, '↑ Subir'));
+    btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'cancel') }, 'Cancelar'));
+  } else if (t.status === 'running') {
+    if (link) btns.push(h('a', { class: 'btn-sm', href: link, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, link) }, 'Abrir en Claude'));
+    btns.push(h('button', { class: 'btn-sm', onclick: () => { if (confirm('¿Cancelar la tarea? El piloto se apaga y la consola queda abierta en la PC.')) queueDo(t, 'cancel'); } }, 'Cancelar'));
+  } else {
+    if (link && t.status !== 'failed') btns.push(h('a', { class: 'btn-sm', href: link, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, link) }, 'Ver en Claude'));
+    btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'retry') }, 'Repetir'));
+    btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'remove') }, 'Quitar'));
+  }
+  return h('div', { class: 'qtask ' + t.status },
+    h('div', { class: 'qhead' },
+      h('span', { class: 'qstate' }, QSTATUS[t.status] || t.status),
+      h('span', { class: 'qtime' }, t.status === 'running' && t.startedAt ? 'desde ' + ago(t.startedAt)
+        : t.finishedAt ? ago(t.finishedAt) : t.notBefore ? 'desde ' + when(t.notBefore) : ago(t.createdAt))),
+    h('div', { class: 't' }, t.title),
+    h('div', { class: 'meta' }, meta),
+    t.note ? h('div', { class: 'qnote' }, t.note) : null,
+    h('div', { class: 'qbtns' }, btns));
+}
+async function queueDo(t, action) {
+  try {
+    const r = await api('/api/queue/' + t.id + '/' + action, { method: 'POST' });
+    state.queue = r.queue; renderQueue();
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
 }
 
 function renderChats() {
@@ -467,7 +524,7 @@ function openNew() {
   sel.value = (state.folders && state.folders[1]) ? state.folders[1].path : NEW_FOLDER;
   newAccount = state.accounts.slice().sort((x, y) => (pctOf(x.fiveHour) || 0) - (pctOf(y.fiveHour) || 0))[0] || null;
   newModel = '';
-  $('new-branch').value = ''; $('new-prompt').value = ''; $('new-folder-name').value = '';
+  $('new-branch').value = ''; $('new-prompt').value = ''; $('new-folder-name').value = ''; $('new-after-reset').checked = false;
   renderNew();
   $('new-sheet').hidden = false;
 }
@@ -495,23 +552,44 @@ function renderNew() {
     chips.append(h('button', { class: 'chip' + (newModel === m ? ' sel' : ''), onclick: () => { newModel = m; renderNew(); } }, m ? m.toUpperCase() : 'PREDETERMINADO'));
   }
 }
+function newBody() {
+  const sel = $('new-folder'), isNew = sel.value === NEW_FOLDER;
+  if (isNew && !$('new-folder-name').value.trim()) { toast('Ponle nombre a la carpeta nueva'); $('new-folder-name').focus(); return null; }
+  const gitOn = isNew ? $('new-git').checked : !!(sel.selectedOptions[0] && sel.selectedOptions[0].dataset.git);
+  return {
+    accountId: newAccount.id,
+    folder: isNew ? null : sel.value,
+    newFolder: isNew ? $('new-folder-name').value.trim() : null,
+    gitInit: isNew && $('new-git').checked,
+    branch: gitOn ? $('new-branch').value.trim() || null : null,
+    model: newModel || null,
+    prompt: $('new-prompt').value,
+    autopilot: $('new-autopilot').checked,
+    afterReset: $('new-after-reset').checked,
+  };
+}
+async function queueNew() {
+  if (!newAccount) return;
+  const body = newBody(); if (!body) return;
+  if (body.prompt.trim().length < 3) { toast('Escribe qué tiene que hacer la tarea'); $('new-prompt').focus(); return; }
+  const btn = $('new-queue'); btn.disabled = true;
+  try {
+    const t = await api('/api/queue', { method: 'POST', body });
+    $('new-sheet').hidden = true;
+    toast('Tarea en cola' + (t.branch ? ' (rama ' + t.branch + ')' : ''));
+    state.queue = [t].concat((state.queue || []).filter(x => x.id !== t.id));
+    renderQueue();
+    $('queue-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(load, 1500);
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+  finally { btn.disabled = false; }
+}
 async function createNew() {
   if (!newAccount) return;
-  const sel = $('new-folder'), isNew = sel.value === NEW_FOLDER;
-  if (isNew && !$('new-folder-name').value.trim()) { toast('Ponle nombre a la carpeta nueva'); $('new-folder-name').focus(); return; }
+  const body = newBody(); if (!body) return;
   const btn = $('new-go'); btn.disabled = true;
   try {
-    const gitOn = isNew ? $('new-git').checked : !!(sel.selectedOptions[0] && sel.selectedOptions[0].dataset.git);
-    const l = await api('/api/new', { method: 'POST', body: {
-      accountId: newAccount.id,
-      folder: isNew ? null : sel.value,
-      newFolder: isNew ? $('new-folder-name').value.trim() : null,
-      gitInit: isNew && $('new-git').checked,
-      branch: gitOn ? $('new-branch').value.trim() || null : null,
-      model: newModel || null,
-      prompt: $('new-prompt').value,
-      autopilot: $('new-autopilot').checked,
-    } });
+    const l = await api('/api/new', { method: 'POST', body });
     $('new-sheet').hidden = true;
     toast('Creando el chat en la PC…');
     state.launches.unshift(l);
@@ -526,6 +604,7 @@ $('new-folder').addEventListener('change', renderNew);
 $('new-git').addEventListener('change', renderNew);
 $('new-cancel').addEventListener('click', () => { $('new-sheet').hidden = true; });
 $('new-go').addEventListener('click', createNew);
+$('new-queue').addEventListener('click', queueNew);
 $('new-sheet').addEventListener('click', (e) => { if (e.target === $('new-sheet')) $('new-sheet').hidden = true; });
 
 // ── Eventos

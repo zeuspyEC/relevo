@@ -127,7 +127,8 @@ pub fn sync() {
     }
     l.error = error;
 
-    let awake = l.tailscale.is_some();
+    // La PC no se suspende si el celular puede entrar o si la cola tiene trabajo pendiente.
+    let awake = l.tailscale.is_some() || crate::queue::active();
     if awake != l.awake {
         l.awake = awake;
         if let Some(u) = state::ui() {
@@ -175,6 +176,8 @@ fn router() -> Router {
         .route("/api/select", post(api_select))
         .route("/api/resume", post(api_resume))
         .route("/api/new", post(api_new))
+        .route("/api/queue", post(api_queue_add))
+        .route("/api/queue/{id}/{action}", post(api_queue_act))
         .route("/api/launch/{id}", get(api_launch))
         .route("/api/launch/{id}/retry", post(api_retry))
         .route("/api/launch/{id}/pilot", post(api_pilot))
@@ -334,6 +337,7 @@ async fn api_state(ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
                     "updatedAt": u.as_ref().map(|u| u.updated_at.timestamp_millis()),
                     "fiveHour": window_dto(&u.as_ref().and_then(|u| u.five_hour.clone())),
                     "sevenDay": window_dto(&u.as_ref().and_then(|u| u.seven_day.clone())),
+                    "pace": pace_dto(u.as_ref()),
                 })
             })
             .collect();
@@ -356,7 +360,7 @@ async fn api_state(ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
         let pc = if demo::on() { "MI-PC".to_string() } else { std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()) };
         json!({
             "pc": pc, "error": snap.error, "apk": apk_path().is_file(), "accounts": accounts, "chats": chats,
-            "launches": launches, "folders": folders, "models": launcher::MODELS, "desk": desk, "version": crate::VERSION,
+            "launches": launches, "queue": crate::queue::list(), "folders": folders, "models": launcher::MODELS, "desk": desk, "version": crate::VERSION,
         })
     })
     .await;
@@ -402,36 +406,90 @@ pub fn safe_folder_name(raw: &str) -> Option<String> {
     (!name.is_empty() && name.chars().count() <= 60).then_some(name)
 }
 
+/// Pronóstico de ritmo de una cuenta (5 h y semana).
+fn pace_dto(u: Option<&crate::usage::UsageInfo>) -> Value {
+    let now = chrono::Local::now();
+    let f = |w: Option<&crate::usage::UsageWindow>, len| w.and_then(|w| crate::pace::forecast(w, len, now)).map(|f| f.dto());
+    json!({
+        "fiveHour": f(u.and_then(|u| u.five_hour.as_ref()), crate::pace::FIVE_HOURS),
+        "sevenDay": f(u.and_then(|u| u.seven_day.as_ref()), crate::pace::SEVEN_DAYS),
+    })
+}
+
+/// Carpeta pedida por el cliente: una de la lista permitida, o una nueva dentro de Documentos
+/// (con git si se pidió). Nunca una ruta arbitraria.
+fn resolve_dir(v: &Value) -> Result<String, Response> {
+    let dir = if let Some(raw) = s_of(v, "newFolder") {
+        let Some(name) = safe_folder_name(&raw) else {
+            return Err(err(StatusCode::BAD_REQUEST, "Nombre de carpeta no válido (letras, números, espacio, - _ .)."));
+        };
+        if demo::on() {
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "Modo demo: no se crean carpetas."));
+        }
+        let d = paths::documents().join(name);
+        std::fs::create_dir_all(&d).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("No pude crear la carpeta: {e}")))?;
+        d.to_string_lossy().into_owned()
+    } else {
+        let want = s_of(v, "folder").unwrap_or_default();
+        match allowed_folders().into_iter().find(|d| d.eq_ignore_ascii_case(want.trim_end_matches('\\'))) {
+            Some(d) => d,
+            None => return Err(err(StatusCode::BAD_REQUEST, "Elige una carpeta de la lista.")),
+        }
+    };
+    // Proyecto desde cero: si se pidió, se inicia git para poder trabajar en ramas.
+    if b_of(v, "gitInit") && !launcher::is_git_repo(Path::new(&dir)) {
+        git::init(&dir).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    Ok(dir)
+}
+
+async fn api_queue_add(bytes: Bytes) -> Response {
+    let v = body(&bytes);
+    let acct = s_of(&v, "accountId").and_then(|id| state::app().snap.read().get(&id).cloned());
+    let Some(acct) = acct else { return err(StatusCode::BAD_REQUEST, "Cuenta desconocida.") };
+    blocking(move || {
+        if demo::on() {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "Modo demo: la cola no ejecuta tareas.");
+        }
+        let dir = match resolve_dir(&v) {
+            Ok(d) => d,
+            Err(r) => return r,
+        };
+        let task = crate::queue::NewTask {
+            account: &acct,
+            folder: dir,
+            branch: s_of(&v, "branch"),
+            model: s_of(&v, "model").map(|m| m.to_lowercase()),
+            prompt: s_of(&v, "prompt").unwrap_or_default(),
+            after_reset: b_of(&v, "afterReset"),
+        };
+        match crate::queue::add(task) {
+            Ok(t) => Json(t.dto(Some(acct.label()))).into_response(),
+            Err(e) => err(StatusCode::BAD_REQUEST, e),
+        }
+    })
+    .await
+}
+
+async fn api_queue_act(UrlPath((id, action)): UrlPath<(String, String)>) -> Response {
+    match blocking(move || crate::queue::act(&id, &action)).await {
+        Ok(()) => Json(json!({ "ok": true, "queue": blocking(crate::queue::list).await })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 async fn api_new(bytes: Bytes) -> Response {
     let v = body(&bytes);
     let acct = s_of(&v, "accountId").and_then(|id| state::app().snap.read().get(&id).cloned());
     let Some(acct) = acct else { return err(StatusCode::BAD_REQUEST, "Cuenta desconocida.") };
     blocking(move || {
-        let dir = if let Some(raw) = s_of(&v, "newFolder") {
-            let Some(name) = safe_folder_name(&raw) else {
-                return err(StatusCode::BAD_REQUEST, "Nombre de carpeta no válido (letras, números, espacio, - _ .).");
-            };
-            let d = paths::documents().join(name);
-            if let Err(e) = std::fs::create_dir_all(&d) {
-                return err(StatusCode::INTERNAL_SERVER_ERROR, format!("No pude crear la carpeta: {e}"));
-            }
-            d.to_string_lossy().into_owned()
-        } else {
-            let want = s_of(&v, "folder").unwrap_or_default();
-            match allowed_folders().into_iter().find(|d| d.eq_ignore_ascii_case(want.trim_end_matches('\\'))) {
-                Some(d) => d,
-                None => return err(StatusCode::BAD_REQUEST, "Elige una carpeta de la lista."),
-            }
-        };
         if demo::on() {
             return err(StatusCode::INTERNAL_SERVER_ERROR, "Modo demo: no se pueden abrir chats.");
         }
-        // Proyecto desde cero: si se pidió, se inicia git para poder trabajar en ramas.
-        if b_of(&v, "gitInit") && !launcher::is_git_repo(Path::new(&dir)) {
-            if let Err(e) = git::init(&dir) {
-                return err(StatusCode::INTERNAL_SERVER_ERROR, e);
-            }
-        }
+        let dir = match resolve_dir(&v) {
+            Ok(d) => d,
+            Err(r) => return r,
+        };
         let prompt = s_of(&v, "prompt").unwrap_or_default();
         let (model, branch) = (s_of(&v, "model"), s_of(&v, "branch"));
         match launcher::start_new(&acct, &dir, &prompt, b_of(&v, "autopilot"), model.as_deref(), branch.as_deref()) {

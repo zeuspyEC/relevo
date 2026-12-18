@@ -90,7 +90,13 @@ pub fn notify(title: &str, text: &str) {
 pub fn recent() -> Vec<Arc<Launch>> {
     let mut all = ALL.lock();
     let now = Local::now();
-    all.retain(|_, l| now - l.started_at < chrono::Duration::hours(24));
+    // Se guardan 24 h, o más si la sesión sigue viva (una tarea larga puede esperar un reinicio semanal).
+    all.retain(|_, l| {
+        now - l.started_at < chrono::Duration::hours(24) || {
+            let s = l.st.lock();
+            s.status == "remote" && s.pilot != "stopped"
+        }
+    });
     let mut v: Vec<_> = all.values().filter(|l| now - l.started_at < chrono::Duration::hours(6)).cloned().collect();
     v.sort_by(|a, b| b.started_at.cmp(&a.started_at));
     v
@@ -103,6 +109,14 @@ pub fn get(id: &str) -> Option<Arc<Launch>> {
 static SAFE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9-]{8,80}$").unwrap());
 static SAFE_BRANCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,59}$").unwrap());
 pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+
+/// Nombre de rama aceptable (letras, números, . _ / -; sin «..»).
+pub fn check_branch(b: &str) -> Result<(), String> {
+    if !SAFE_BRANCH.is_match(b) || b.contains("..") || b.ends_with('/') || b.ends_with(".lock") {
+        return Err("Nombre de rama no válido (letras, números, . _ / -).".into());
+    }
+    Ok(())
+}
 
 fn safe_label(a: &Account) -> String {
     a.label().chars().filter(|c| c.is_alphanumeric() || "@.-_".contains(*c)).collect()
@@ -255,9 +269,7 @@ pub fn start_new(
     }
     let branch = branch.map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
     if let Some(b) = &branch {
-        if !SAFE_BRANCH.is_match(b) || b.contains("..") {
-            return Err("Nombre de rama no válido (letras, números, . _ / -).".into());
-        }
+        check_branch(b)?;
         if !is_git_repo(Path::new(dir)) {
             return Err("Esa carpeta no es un repositorio git: deja la rama vacía.".into());
         }

@@ -70,6 +70,11 @@
         <div id="launches"></div>
       </div>
 
+      <div id="queue-wrap" hidden>
+        <div class="label"><span>Cola</span><span class="rule"></span><span id="queue-count" class="count"></span></div>
+        <div id="queue"></div>
+      </div>
+
       <div class="label"><span>Conversaciones</span><span class="rule"></span><span id="count" class="count"></span><button id="new-chat" class="new-btn" aria-label="Nuevo chat">+ Nuevo</button></div>
       <div class="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -152,9 +157,14 @@
       <div class="pilot-opt">
         <label class="check"><input type="checkbox" id="new-autopilot"><span><b>Piloto automático</b> hasta terminar</span></label>
       </div>
-      <div class="row">
+      <div class="queue-opt">
+        <p class="muted"><b>Poner en cola</b>: Relevo la ejecuta con el piloto cuando la cuenta quede libre, en su propia rama si la carpeta usa git. Si la cuenta no tiene cupo, espera a su reinicio.</p>
+        <label class="check small"><input type="checkbox" id="new-after-reset"><span>Empezar después del próximo reinicio de esta cuenta</span></label>
+      </div>
+      <div class="row three">
         <button id="new-cancel" class="ghost">Cancelar</button>
-        <button id="new-go" class="primary">Crear en la PC</button>
+        <button id="new-queue" class="ghost accent">Poner en cola</button>
+        <button id="new-go" class="primary">Crear ahora</button>
       </div>
     </div>
   </div>

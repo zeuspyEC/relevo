@@ -97,6 +97,7 @@ pub fn start_worker() {
                 // Un fallo inesperado no debe matar el hilo: se registra y se sigue.
                 let r = std::panic::catch_unwind(|| {
                     refresh(full);
+                    crate::queue::tick();
                     server::sync();
                 });
                 if r.is_err() {
@@ -196,6 +197,15 @@ fn check_alerts() {
                     &format!("{} se acerca al límite.{reset_txt} Buen momento para cerrar la tarea en curso.", acct.label()),
                     false,
                 );
+                continue;
+            }
+            // Ritmo semanal: avisa una vez por semana si al ritmo actual se acabaría antes del reinicio.
+            if name == "semanal" {
+                if let Some(f) = crate::pace::forecast(w, crate::pace::SEVEN_DAYS, chrono::Local::now()) {
+                    if f.level == crate::pace::Level::Over && once(format!("{}|pace|{reset_key}", acct.id)) {
+                        notify(&format!("Ritmo de {}", acct.label()), &f.message, false);
+                    }
+                }
             }
         }
     }

@@ -1,8 +1,10 @@
 //! Piloto automático: mantiene la sesión avanzando sin que estés frente a la PC.
 //! - Claude Code arranca con `--permission-mode auto`: aprueba solo lo seguro y lo riesgoso lo sigue
 //!   preguntando. El piloto NO aprueba esos permisos: avisa para que decidas tú.
-//! - Si Claude hace una pregunta de opciones, elige la marcada (la recomendada).
-//! - Si Claude termina su turno sin haber acabado, le pide que continúe (con tope y sin bucles).
+//! - Si Claude pregunta algo que debes decidir tú (un menú de opciones o un «¿quieres que…?»), el piloto
+//!   NO elige por ti: se detiene en «espera tu decisión», te avisa y sigue solo cuando contestas.
+//! - Si Claude termina su turno sin haber acabado, le pide que continúe (con tope y sin bucles:
+//!   si responde lo mismo, se detiene).
 //! - Si la cuenta llega al límite, espera a que se reinicie esa misma cuenta y sigue. No cambia de cuenta.
 //! - Termina cuando Claude responde FIN entre dobles corchetes, o al llegar al tope.
 
@@ -13,10 +15,10 @@ use regex::Regex;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-pub const MAX_NUDGES: u32 = 40;
-pub const MAX_ANSWERS: u32 = 40;
-pub const NUDGE: &str = "Piloto automático de Relevo: continúa con el siguiente paso sin esperar mi confirmación. \
-Si hay que elegir, elige la opción que recomiendes y sigue. Verifica lo que hagas. \
+pub const MAX_NUDGES: u32 = 12;
+pub const NUDGE: &str = "Piloto automático de Relevo: continúa con el siguiente paso de lo que te pedí. \
+Si necesitas una decisión mía (técnica, de negocio, de costos o cualquier cosa que no puedas decidir con seguridad), \
+pregúntamela claramente y espera mi respuesta; no la decidas por mí. Verifica lo que hagas. \
 Cuando todo el trabajo esté terminado y verificado, responde solo la palabra FIN entre dos pares de corchetes.";
 
 pub static BUSY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)esc to interrupt|Compacting conversation").unwrap());
@@ -26,6 +28,62 @@ pub static PERMISSION: LazyLock<Regex> =
 pub static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)hit your (usage )?limit|usage limit reached|limit reached|out of (extra )?usage|rate limit").unwrap()
 });
+/// Claude le pide una decisión al usuario (en vez de seguir).
+pub static ASKS_USER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)resp[oó]ndeme\b|dime (si|qu[eé]|cu[aá]l)|necesito (tu|que me)|tu (decisi[oó]n|confirmaci[oó]n|aprobaci[oó]n)|esperando tu|¿(quieres|prefieres|deseas|confirmas|te parece|procedo)|let me know|do you want|would you like|should i\b|please confirm|waiting for your|your (decision|confirmation)").unwrap()
+});
+/// Señales de que la pregunta es delicada y la decide el usuario: opciones, borrar, publicar,
+/// producción, dinero, credenciales…
+pub static RISKY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(opci[oó]n|opciones|alternativa|elige|elegir|prefieres|cu[aá]l de|borr|elimin|delete|remove|drop|reset|despleg|deploy|publi|release|push|merge|producci[oó]n|production|pag[oa]|cost[oe]|precio|presupuesto|factur|compra|dinero|money|price|billing|credencial|contrase[nñ]a|password|token|api key|secret|migraci[oó]n|base de datos|database|licencia|legal|cliente)").unwrap()
+});
+/// Claude ofrece trabajo extra opcional después de hacer lo pedido.
+pub static OFFER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)¿quieres que (también|adem[aá]s|tambi[eé]n)|si quieres,? (puedo|tambi[eé]n)|¿te gustar[ií]a que|¿agrego tambi[eé]n|would you like me to also|i can also|if you('d| would) like,? i can|want me to also").unwrap()
+});
+/// Pide permiso para seguir con lo que ya se le pidió.
+pub static PROCEED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)¿(contin[uú]o|sigo|procedo|avanzo|empiezo|comienzo)\b|¿quieres que (contin[uú]e|siga|proceda)|should i (continue|proceed|go ahead|start)|shall i (continue|proceed)|do you want me to (continue|proceed|go ahead)|ready to proceed\?").unwrap()
+});
+
+/// Qué hacer con una respuesta de Claude que pregunta algo.
+#[derive(Debug, PartialEq)]
+pub enum Ask {
+    /// No pregunta nada.
+    None,
+    /// Ofrece algo extra opcional: se le dice que no hace falta.
+    Offer,
+    /// Pide permiso para seguir con lo pedido, sin nada delicado: se le dice que siga.
+    Proceed,
+    /// Decisión del usuario: no se responde, se espera y se avisa.
+    Decision,
+}
+
+/// Clasifica la respuesta. Ante la duda, es decisión del usuario.
+pub fn classify(reply: &str) -> Ask {
+    let asks = ASKS_USER.is_match(reply) || OFFER.is_match(reply) || PROCEED.is_match(reply) || reply.trim_end().ends_with('?');
+    if !asks {
+        return Ask::None;
+    }
+    if OFFER.is_match(reply) && !DECISION_WORDS.is_match(reply) {
+        return Ask::Offer;
+    }
+    if PROCEED.is_match(reply) && !RISKY.is_match(reply) && !DECISION_WORDS.is_match(reply) {
+        return Ask::Proceed;
+    }
+    Ask::Decision
+}
+
+/// Pide explícitamente una decisión o confirmación del usuario.
+static DECISION_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)resp[oó]ndeme|tu (decisi[oó]n|confirmaci[oó]n|aprobaci[oó]n)|esperando tu|necesito (tu|que me)|please confirm|your (decision|confirmation|approval)").unwrap()
+});
+
+pub const OFFER_REPLY: &str = "Piloto automático de Relevo: no hace falta nada extra, solo lo que te pedí. \
+Si eso ya está terminado y verificado, responde solo la palabra FIN entre dos pares de corchetes; si falta algo, continúa con eso.";
+pub const PROCEED_REPLY: &str = "Piloto automático de Relevo: sí, continúa con lo que te pedí. \
+Si aparece una decisión que deba tomar yo, pregúntamela y espera. Cuando todo esté terminado y verificado, responde solo la palabra FIN entre dos pares de corchetes.";
+
 pub static DONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[\s*FIN\s*\]\]").unwrap());
 
 fn set(l: &Launch, pilot: &str, note: Option<String>) {
@@ -35,7 +93,12 @@ fn set(l: &Launch, pilot: &str, note: Option<String>) {
 }
 
 fn send_nudge(l: &Launch, pid: u32) -> bool {
-    if !console::send_text(pid, NUDGE) {
+    send_reply(l, pid, NUDGE, "Le pedí que continúe")
+}
+
+/// Escribe una respuesta del piloto (cuenta para el tope de empujones).
+fn send_reply(l: &Launch, pid: u32, text: &str, what: &str) -> bool {
+    if !console::send_text(pid, text) {
         return false;
     }
     std::thread::sleep(Duration::from_millis(400));
@@ -45,9 +108,36 @@ fn send_nudge(l: &Launch, pid: u32) -> bool {
         s.nudges += 1;
         s.nudges
     };
-    set(l, "nudged", Some(format!("Le pedí que continúe ({n}/{MAX_NUDGES}).")));
+    set(l, "nudged", Some(format!("{what} ({n}/{MAX_NUDGES}).")));
     paths::log(format!("piloto {}: continuar #{n}", l.id));
     true
+}
+
+/// Pide al piloto que le escriba `msg` a Claude y siga vigilando hasta el nuevo «FIN».
+pub fn request(l: &Launch, msg: String) {
+    let mut s = l.st.lock();
+    s.inbox = Some(msg);
+    s.autopilot = true;
+    s.pilot = "waiting".into();
+    s.pilot_note = Some("Relevo le enviará los errores de la verificación.".into());
+}
+
+/// Claude espera una decisión del usuario: ¿cuál? (menú de opciones en pantalla o una pregunta en su respuesta).
+pub fn pending_decision(tail: &str, screen: &str) -> Option<String> {
+    if QUESTION.is_match(tail) {
+        let q = launcher::SELECTED_OPTION
+            .find_iter(tail)
+            .last()
+            .and_then(|m| launcher::question_above(tail, m.start()))
+            .unwrap_or_else(|| "Claude te hace una pregunta con opciones.".into());
+        return Some(util::trim(&util::squash(&q), 200));
+    }
+    reply_signature(screen).filter(|r| classify(r) == Ask::Decision).map(|r| util::trim(&r, 200))
+}
+
+fn wait_decision(l: &Launch, question: &str, noticed: &mut String) {
+    set(l, "decision", Some(format!("Espera tu decisión: «{question}». Contéstale desde la app de Claude; el piloto sigue cuando respondas.")));
+    notice(&format!("decision:{question}"), format!("Hay una decisión que requiere tu atención en «{}»: {question}", l.title), noticed);
 }
 
 fn stuck(l: &Launch, why: &str) {
@@ -71,8 +161,13 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
     let mut stable_since = Instant::now();
     let mut last_action = Instant::now();
     let mut idle_in_row = 0;
+    // Última respuesta de Claude antes de pedirle que continúe: si repite lo mismo, empujar más solo gasta tokens.
+    let mut last_reply: Option<String> = None;
     let mut noticed = String::new();
     let mut footer_logged = false;
+    let mut awaiting_busy: Option<Instant> = None;
+    // Pregunta que espera tu decisión (tal como se detectó, para saber cuándo contestaste).
+    let mut decision_q: Option<String> = None;
 
     loop {
         std::thread::sleep(Duration::from_secs(3));
@@ -88,6 +183,25 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
             if pilot != "done" && pilot != "stuck" {
                 set(l, "off", None);
             }
+            continue;
+        }
+        // Mensaje pendiente de Relevo (los errores de la verificación): se escribe en la misma sesión,
+        // así Claude conserva todo el contexto de la tarea.
+        let inbox = l.st.lock().inbox.take();
+        if let Some(msg) = inbox {
+            if console::send_text(p.pid, &msg) {
+                std::thread::sleep(Duration::from_millis(400));
+                console::send_keys(p.pid, &[Key::Enter]);
+                set(l, "working", Some("Le envié los errores de la verificación para que los corrija.".into()));
+                paths::log(format!("piloto {}: envié el resultado de la verificación", l.id));
+            } else {
+                set(l, "stopped", Some("No pude escribir en la consola para pedir la corrección.".into()));
+            }
+            last_action = Instant::now();
+            idle_in_row = 0;
+            noticed.clear();
+            last_reply = None;
+            awaiting_busy = Some(Instant::now());
             continue;
         }
         if pilot == "done" {
@@ -109,6 +223,14 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
         let stable_for = stable_since.elapsed();
 
         if BUSY.is_match(&tail) {
+            // Si esperaba tu decisión y Claude volvió a trabajar, es que ya contestaste.
+            if pilot == "decision" {
+                paths::log(format!("piloto {}: el usuario respondió, sigo", l.id));
+                decision_q = None;
+                last_reply = None;
+                last_action = Instant::now();
+            }
+            awaiting_busy = None;
             set(l, "working", Some("Claude está trabajando.".into()));
             idle_in_row = 0;
             noticed.clear();
@@ -139,23 +261,42 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
             notice("perm", format!("Claude pide permiso en «{}». Revísalo desde la app de Claude.", l.title), &mut noticed);
             continue;
         }
+        // Esperando tu decisión: no se toca nada hasta que contestes (Claude vuelve a trabajar o cambia su respuesta).
+        if pilot == "decision" {
+            // Sigue la misma pregunta en pantalla (comparada igual que cuando se detectó): se espera.
+            let still = pending_decision(&tail, &screen);
+            let same = match (&still, &decision_q) {
+                (Some(q), Some(prev)) => q == prev || similar(q, prev),
+                (Some(_), None) => true,
+                (None, _) => stable_for < Duration::from_secs(12),
+            };
+            if same {
+                continue;
+            }
+            set(l, "waiting", Some("Respondiste: el piloto sigue.".into()));
+            decision_q = None;
+            last_reply = None;
+            last_action = Instant::now();
+            continue;
+        }
+        // Menú de opciones: es una decisión tuya, el piloto no elige.
         if QUESTION.is_match(&tail) {
             if stable_for < Duration::from_secs(4) {
                 continue;
             }
-            let answers = {
-                let mut s = l.st.lock();
-                s.answers += 1;
-                s.answers
-            };
-            if answers > MAX_ANSWERS {
-                stuck(l, "Demasiadas preguntas seguidas.");
+            if let Some(q) = pending_decision(&tail, &screen) {
+                decision_q = Some(q.clone());
+                wait_decision(l, &q, &mut noticed);
+            }
+            continue;
+        }
+        // Tras enviar un mensaje, el «FIN» anterior sigue en pantalla: no cuenta hasta que Claude
+        // empiece a trabajar (o pase un rato prudente).
+        if let Some(since) = awaiting_busy {
+            if since.elapsed() < Duration::from_secs(90) {
                 continue;
             }
-            set(l, "question", Some("Claude preguntó: elegí la opción recomendada.".into()));
-            console::send_keys(p.pid, &[Key::Enter]);
-            last_action = Instant::now();
-            continue;
+            awaiting_busy = None;
         }
         // Turno terminado: pantalla quieta, sin trabajo en curso.
         if stable_for < Duration::from_secs(12) || last_action.elapsed() < Duration::from_secs(20) {
@@ -174,15 +315,108 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
             stuck(l, "Claude se detiene sin avanzar; necesita que lo revises.");
             continue;
         }
-        if send_nudge(l, p.pid) {
+        let reply = reply_signature(&screen);
+        // Un solo intento basta: si responde lo mismo que la vez anterior, se para.
+        if let (Some(now), Some(before)) = (&reply, &last_reply) {
+            if similar(now, before) {
+                stuck(l, &format!("Claude repite la misma respuesta: «{}»", util::trim(now, 160)));
+                continue;
+            }
+        }
+        last_reply = reply.clone();
+        // ¿Pregunta algo? Se decide desde la primera vez qué hacer.
+        let sent = match reply.as_deref().map(classify).unwrap_or(Ask::None) {
+            Ask::Decision => {
+                let q = pending_decision(&tail, &screen).unwrap_or_else(|| util::trim(reply.as_deref().unwrap_or_default(), 200));
+                decision_q = Some(q.clone());
+                wait_decision(l, &q, &mut noticed);
+                continue;
+            }
+            Ask::Offer => send_reply(l, p.pid, OFFER_REPLY, "Ofreció algo extra: le dije que no hace falta"),
+            Ask::Proceed => send_reply(l, p.pid, PROCEED_REPLY, "Preguntó si seguía: le dije que sí"),
+            Ask::None => send_nudge(l, p.pid),
+        };
+        if sent {
             last_action = Instant::now();
             idle_in_row += 1;
         }
     }
 }
 
+/// Texto de la última respuesta de Claude en pantalla (el bloque que empieza con «●»).
+pub fn reply_signature(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let start = lines.iter().rposition(|l| l.trim_start().starts_with('●'))?;
+    let mut out = String::new();
+    for l in &lines[start..] {
+        let t = l.trim();
+        if !out.is_empty() && (t.starts_with('✻') || t.starts_with('❯') || t.starts_with('─') || t.starts_with('>')) {
+            break;
+        }
+        out.push_str(t.trim_start_matches('●'));
+        out.push(' ');
+    }
+    let sig = util::squash(&out);
+    (!sig.is_empty()).then(|| util::trim(&sig, 400))
+}
+
+/// ¿Son prácticamente la misma respuesta? (iguales, o con casi todas las palabras en común).
+pub fn similar(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let words = |s: &str| s.to_lowercase().split_whitespace().map(str::to_string).collect::<std::collections::HashSet<_>>();
+    let (x, y) = (words(a), words(b));
+    let union = x.union(&y).count();
+    union > 0 && x.intersection(&y).count() as f64 / union as f64 >= 0.85
+}
+
 #[cfg(test)]
 mod tests {
+    const REAL_SCREEN: &str = "● No respondo FIN. Sigue pendiente tu decisión sobre CHANGELOG.md, sin la cual scripts/qa.js falla.\n\n  Respóndeme \"sí, edita CHANGELOG.md\" o \"no, déjalo así\".\n\n✻ Cogitated for 9s · done 15:14\n\n────────────\n❯\n────────────\n\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+
+    #[test]
+    fn repeated_replies() {
+        let sig = super::reply_signature(REAL_SCREEN).unwrap();
+        assert!(sig.starts_with("No respondo FIN"));
+        assert!(sig.ends_with("déjalo así\"."), "{sig}");
+        assert!(!sig.contains("Cogitated") && !sig.contains("auto mode"));
+        let other = REAL_SCREEN.replace("Cogitated for 9s · done 15:14", "Worked for 5s · done 15:13");
+        assert!(super::similar(&sig, &super::reply_signature(&other).unwrap()));
+        assert!(!super::similar(&sig, "Listo: agregué dividir con su prueba y todo pasa."));
+        assert!(super::reply_signature("sin respuestas\n❯").is_none());
+        assert!(super::ASKS_USER.is_match(&sig));
+        assert!(super::ASKS_USER.is_match("¿Quieres que también actualice el README?"));
+        assert!(super::ASKS_USER.is_match("Should I proceed with the migration?"));
+        assert!(!super::ASKS_USER.is_match("Agregué dividir y su prueba; npm test pasa."));
+        assert!(!super::ASKS_USER.is_match(super::NUDGE));
+        // El «continúa» ya no le dice que elija por ti.
+        assert!(!super::NUDGE.contains("elige la opción"));
+        assert!(super::NUDGE.contains("no la decidas por mí"));
+        // La pantalla real queda como «espera tu decisión».
+        assert!(super::pending_decision("", REAL_SCREEN).unwrap().contains("CHANGELOG.md"));
+        // Un menú de opciones también.
+        let menu = "¿Qué base de datos uso para producción?\n❯ 1. PostgreSQL (recomendado)\n  2. SQLite\nEnter to select · ↑/↓ to navigate · Esc to cancel";
+        assert_eq!(super::pending_decision(menu, menu).as_deref(), Some("¿Qué base de datos uso para producción?"));
+        // Clasificación desde la primera vez.
+        use super::{classify, Ask};
+        assert_eq!(classify("Agregué dividir y su prueba; npm test pasa (2/2). ¿Quieres que también actualice el README?"), Ask::Offer);
+        assert_eq!(classify("Si quieres, puedo agregar más pruebas."), Ask::Offer);
+        assert_eq!(classify("Terminé el paso 1. ¿Continúo con el paso 2?"), Ask::Proceed);
+        assert_eq!(classify("Should I proceed with the next step?"), Ask::Proceed);
+        assert_eq!(classify("¿Continúo y borro la tabla de usuarios?"), Ask::Decision);
+        assert_eq!(classify("¿Procedo a desplegar en producción?"), Ask::Decision);
+        assert_eq!(classify("¿Uso PostgreSQL o SQLite?"), Ask::Decision);
+        assert_eq!(classify("¿Qué precio le pongo al plan premium?"), Ask::Decision);
+        assert_eq!(classify(&super::reply_signature(REAL_SCREEN).unwrap()), Ask::Decision);
+        assert_eq!(classify("Listo: agregué dividir y su prueba; npm test pasa."), Ask::None);
+        for r in [super::NUDGE, super::OFFER_REPLY, super::PROCEED_REPLY] {
+            assert!(!super::DONE.is_match(r), "no debe parecer el fin");
+        }
+        // Una respuesta normal no.
+        assert!(super::pending_decision("", "● Listo: agregué dividir y su prueba; npm test pasa.\n✻ Worked for 3s").is_none());
+    }
+
     use super::*;
 
     #[test]

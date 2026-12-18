@@ -1,40 +1,43 @@
 <div align="center">
 
-# Relevo
+<img src="docs/portada.png" alt="Relevo: Claude Code trabaja, Relevo lo comprueba" width="100%">
 
-**Retoma cualquiera de tus conversaciones de Claude Code desde el celular, estés donde estés.**
-Una app de bandeja para Windows que vigila el consumo de tus cuentas, y una app Android que abre
-la conversación que elijas en tu PC con **Remote Control** activado. Desde casa o desde otra ciudad.
+<br>
 
-![Portada](docs/portada.png)
+**Retoma, encola y verifica tus sesiones de Claude Code desde el celular, estés donde estés.**
 
-![Rust](https://img.shields.io/badge/hecho%20en-Rust-CE422B?logo=rust)
-![Tamaño](https://img.shields.io/badge/ejecutable-3%20MB%2C%20sin%20runtime-38E1FF)
-![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows)
-![Tailscale](https://img.shields.io/badge/acceso%20remoto-Tailscale-242424?logo=tailscale)
-![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)
+[![Rust](https://img.shields.io/badge/hecho%20en-Rust-CE422B?logo=rust&logoColor=white)](#estructura)
+[![Tamaño](https://img.shields.io/badge/ejecutable-3%20MB%2C%20sin%20runtime-38E1FF)](#instalación)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-2E6BFF?logo=windows&logoColor=white)](#requisitos)
+[![Android](https://img.shields.io/badge/Android-APK-3DDC97?logo=android&logoColor=white)](#app-android)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-8FA6C4)](LICENSE)
+
+[Qué hace](#qué-hace) · [Verificación](#verificación-automática) · [Piloto](#piloto-automático) · [Instalación](#instalación) · [Seguridad](#seguridad-y-privacidad) · [Cambios](CHANGELOG.md)
 
 </div>
 
 ---
 
-## ¿Para qué sirve?
+## Qué hace
 
-Claude Code tiene **Remote Control**: una sesión que corre en tu PC se puede seguir desde la app de Claude
-en el celular. El problema es que hay que **iniciarla en la PC**. Si estás fuera de casa y quieres
-continuar otro proyecto, o tu cuenta llegó al límite y quieres seguir con otra, necesitas estar frente al
-teclado.
+Claude Code tiene **Remote Control**: una sesión que corre en tu PC se sigue desde la app de Claude en el
+celular. Pero hay que **iniciarla en la PC**, y nadie comprueba que lo que Claude da por «terminado»
+funcione de verdad. **Relevo** cubre las dos cosas:
 
-**Relevo** resuelve eso:
+- **Desde el celular** ves tus cuentas, su consumo y todas tus conversaciones; abres cualquiera en la PC
+  con Remote Control, o creas un chat nuevo con carpeta, rama, cuenta y modelo.
+- **Encolas tareas** y Relevo las ejecuta una tras otra, cada una en su rama, solo cuando la cuenta tiene margen.
+- **Al terminar cada tarea ejecuta las pruebas reales del proyecto.** Si fallan, le devuelve los errores a
+  Claude en la misma sesión; si siguen fallando, la deja para tu revisión con los errores concretos.
+- **No decide por ti.** Si Claude pregunta algo que te toca decidir, Relevo se detiene y te avisa.
 
-1. Desde el celular ves tus cuentas, su consumo y **todas tus conversaciones**.
-2. Tocas una, eliges con qué cuenta seguir y pulsas **Iniciar en la PC**.
-3. La PC abre `claude --resume <sesión> --remote-control`, responde sola los avisos que tú autorizaste
-   y te devuelve el enlace. Pulsas **Abrir en Claude** y sigues trabajando.
-
-<div align="center">
-<img src="docs/demo-movil.gif" width="300" alt="Demo en el celular">
-</div>
+<table>
+<tr>
+<td width="33%" align="center"><img src="docs/demo-verificacion.gif" alt="Una tarea pasa de en ejecución a verificada" width="100%"><br><sub><b>Prueba, corrige y verifica</b></sub></td>
+<td width="33%" align="center"><img src="docs/movil-decision.png" alt="Tarea que espera tu decisión" width="100%"><br><sub><b>Espera tu decisión</b></sub></td>
+<td width="33%" align="center"><img src="docs/movil-cuentas.png" alt="Cuentas con consumo y ritmo" width="100%"><br><sub><b>Consumo y ritmo</b></sub></td>
+</tr>
+</table>
 
 ## Funciones
 
@@ -47,32 +50,27 @@ teclado.
 | **Retomar con Remote Control** | Abre la conversación en una consola visible de la PC y obtiene el enlace de Remote Control. |
 | **Entre cuentas** | Si la conversación es de otra cuenta, confirma el aviso oficial de Claude Code «Copy to … and continue» (solo si lo autorizas). |
 | **Nuevo chat** | Crea un chat desde el celular: carpeta (o una nueva con git), rama en un worktree aparte, cuenta, modelo y primer mensaje. |
-| **Piloto automático** | Lleva la sesión hasta el final sin ti: elige la opción recomendada cuando Claude pregunta, le pide continuar cuando se detiene y, si la cuenta llega al límite, espera su reinicio y retoma. |
+| **Piloto automático** | Lleva la sesión hasta el final sin ti: le pide continuar cuando se detiene, responde lo trivial y **se detiene a esperarte** cuando hay una decisión tuya. Si la cuenta llega al límite, espera su reinicio y retoma. |
+| **Cola de tareas** | Pon varias tareas en cola por cuenta: se ejecutan una tras otra, cada una en su propia rama, solo cuando hay margen de uso. |
+| **Ritmo de consumo** | Pronostica si llegarás al límite semanal antes del reinicio y cuánto puedes gastar por día. |
+| **Verificación automática** | Al terminar una tarea ejecuta las pruebas reales del proyecto; si fallan, le devuelve los errores a Claude en la misma sesión, con un tope de intentos. |
 | **Fuera de casa** | El celular se conecta por **Tailscale**: cifrado, sin abrir puertos en el router, desde cualquier red. |
 | **Siempre lista** | Arranca con Windows y evita que la PC se suspenda mientras el acceso del celular está activo. |
 | **Modo demo** | `Relevo.exe --demo` oculta correos, títulos, nombre del equipo e IP para hacer capturas públicas. |
 
-<div align="center">
-<img src="docs/panel-escritorio.png" width="330" alt="Panel de la bandeja">
-<img src="docs/movil-conversaciones.png" width="270" alt="Conversaciones en el celular">
-<img src="docs/movil-retomar.png" width="270" alt="Retomar en el celular">
-</div>
-
 ## Cómo funciona
 
 ```mermaid
-flowchart LR
-    subgraph PC["Tu PC (Windows)"]
-        CC["Claude Code<br/>(cada cuenta)"] -- "statusLine (JSON con rate_limits)" --> M["Medidor<br/>Relevo.Medidor.exe"]
-        M -- "reenvía igual" --> O["statusLine anterior<br/>(p. ej. el de Orca)"]
-        M -- "usage/*.json" --> B["Bandeja<br/>Relevo.exe"]
-        P["~/.claude/projects/*.jsonl"] --> B
-        B -- "orca account list/select" --> OR["Orca CLI"]
-        B -- "claude --resume … --remote-control" --> K["Consola con Claude Code"]
-        B -. "lee la consola y responde<br/>solo los avisos autorizados" .-> K
+flowchart TB
+    Phone["📱 Celular<br/>app Relevo"] -- "Tailscale · clave" --> B
+    subgraph PC["Tu PC con Windows"]
+        B["Relevo.exe<br/>bandeja · panel · servidor"]
+        B -- "abre y vigila" --> K["Claude Code<br/>--remote-control"]
+        B -- "al terminar" --> V["Pruebas del proyecto<br/>npm · cargo · pytest…"]
+        V -. "si fallan, los errores" .-> K
+        K -- "statusLine" --> M["Relevo.Medidor.exe"] -- "consumo" --> B
     end
-    Phone["Celular<br/>(app web)"] -- "HTTP + clave · Tailscale" --> B
-    K -- "Remote Control" --> Claude["App de Claude<br/>en el celular"]
+    K -- "Remote Control" --> Claude["App de Claude"]
 ```
 
 - **Medidor de consumo.** Claude Code envía a su `statusLine` un JSON con `rate_limits` (uso de 5 h y
@@ -84,9 +82,21 @@ flowchart LR
 - **Lanzador.** Abre la conversación en una consola visible y lee su texto (`AttachConsole` +
   `ReadConsoleOutputCharacter`) para detectar el enlace `claude.ai/code/session_…` y los avisos de
   Claude Code. Solo escribe en la consola si tú lo autorizaste en esa petición.
-- **Servidor para el celular.** Kestrel escucha **solo** en `127.0.0.1` y en la IP de Tailscale. Cada
+- **Servidor para el celular.** axum escucha **solo** en `127.0.0.1` y en la IP de Tailscale. Cada
   petición a `/api` exige la clave de emparejamiento (comparación en tiempo constante, bloqueo tras 8
   intentos fallidos). La carpeta y el ID que se abren salen del disco, nunca del celular.
+
+## Retomar desde el celular
+
+<p align="center">
+<img src="docs/movil-conversaciones.png" width="31%" alt="Todas tus conversaciones">
+<img src="docs/demo-movil.gif" width="31%" alt="Retomar una conversación en la PC">
+<img src="docs/panel-escritorio.png" width="31%" alt="Panel de la bandeja en la PC">
+</p>
+
+Tocas una conversación, eliges con qué cuenta seguir y pulsas **Iniciar en la PC**. La PC abre
+`claude --resume <sesión> --remote-control`, responde sola los avisos que autorizaste y te devuelve el
+enlace para seguir en la app de Claude.
 
 ## Un proyecto de inicio a fin, desde el celular
 
@@ -99,7 +109,6 @@ flowchart LR
 
 Relevo abre Claude Code con Remote Control, escribe tu mensaje y te da el enlace para seguir en la app de Claude.
 
-<div align="center"><img src="docs/movil-nuevo.png" width="300" alt="Nuevo chat"></div>
 
 ## Piloto automático
 
@@ -109,14 +118,69 @@ el modo de permisos oficial `--permission-mode auto` y vigila la consola:
 | Lo que ve en la consola | Lo que hace el piloto |
 |---|---|
 | Claude trabajando (`esc to interrupt`, compactando) | Espera. |
-| Una pregunta de opciones | Elige la opción marcada (la recomendada). |
-| Claude terminó su turno pero no el trabajo | Le pide continuar, hasta 40 veces, y se detiene si no avanza 3 veces seguidas. |
+| Claude terminó su turno pero no el trabajo | Le pide continuar, hasta 12 veces. Si responde lo mismo que la vez anterior, se detiene (no insiste). |
+| Claude ofrece algo extra («¿quieres que también…?») | Le responde que no hace falta y que termine lo pedido. |
+| Claude pregunta si sigue con lo pedido, sin nada delicado | Le responde que sí. |
+| **Una decisión tuya**: un menú de opciones, o una pregunta técnica, de costos, de borrar, publicar, producción, credenciales… | **No responde nada.** Marca la sesión «Espera tu decisión», te avisa y sigue solo cuando tú contestas. |
 | La cuenta llegó al límite | Espera a que **esa misma cuenta** se reinicie y retoma. |
 | Un permiso que el modo auto considera delicado | **No lo aprueba**: te avisa para que decidas desde la app de Claude o la PC. |
 | Claude responde `[[FIN]]` | Da el trabajo por terminado y te avisa. |
 
+Ante la duda, el piloto trata la pregunta como una decisión tuya. Solo actúa en las sesiones que Relevo
+abrió con el piloto activado: no lee ni escribe en otras consolas o conversaciones.
+
 Puedes pausarlo o reactivarlo en cualquier momento desde la tarjeta de la sesión en el celular.
 El piloto nunca cambia de cuenta por su cuenta.
+
+## Cola de tareas y ritmo
+
+Desde **Nuevo chat → Poner en cola**, cada tarea queda en la cola de su cuenta. Relevo empieza la siguiente
+cuando la anterior terminó y la cuenta tiene margen (menos de 90 % en 5 horas y 97 % en la semana). Con
+**Empezar después del próximo reinicio**, espera al reinicio de esa misma cuenta. Cada tarea trabaja en su
+propia rama, en un worktree aparte, así que nunca toca tu rama actual.
+
+En cada cuenta, la fila de **ritmo** proyecta el consumo semanal al reinicio y te dice cuánto puedes
+gastar por día para no quedarte sin uso.
+
+## Verificación automática
+
+Cuando Claude da por terminada una tarea de la cola, Relevo no se fía de su palabra: ejecuta las pruebas
+del proyecto en el worktree de la tarea.
+
+| Estado | Significa |
+|---|---|
+| En ejecución | Claude está trabajando. |
+| Ejecutando pruebas | Relevo corre las pruebas del proyecto. |
+| Corrigiendo errores | Las pruebas fallaron: Relevo le envió los errores a Claude en la misma sesión. |
+| Verificada | Todas las pruebas pasaron y hay cambios reales. |
+| Requiere revisión | Siguen fallando tras el tope de correcciones, no hay pruebas, no hubo cambios o Claude espera una decisión tuya. |
+| Fallida | La sesión se cerró o hubo un error al abrirla. |
+
+<p align="center">
+<img src="docs/movil-cola.png" width="31%" alt="Cola con sus estados">
+<img src="docs/movil-verificacion.png" width="31%" alt="Detalle de cada comprobación">
+<img src="docs/movil-nuevo.png" width="31%" alt="Nuevo chat o tarea en cola">
+</p>
+
+En la tarjeta de cada tarea ves qué comandos se ejecutaron, cuáles pasaron, cuáles fallaron, su salida,
+los archivos cambiados y cada ronda. Los registros completos quedan en `%LOCALAPPDATA%\Relevo\verify\`.
+
+**De dónde salen los comandos** (nunca se inventan), en este orden:
+
+1. `.relevo.json` en la raíz del proyecto:
+   ```json
+   { "verify": ["npm test", { "name": "qa", "command": "node scripts/qa.js" }],
+     "maxFixes": 2, "timeoutMinutes": 15 }
+   ```
+2. Las secciones de pruebas, compilación o lint de `AGENTS.md`, `CLAUDE.md`, `README.md`, `CONTRIBUTING.md`
+   o `TESTING.md` (solo comandos reconocibles; nada de instalar, publicar ni encadenar comandos).
+3. Los manifiestos: scripts `typecheck`/`lint`/`build`/`test` de `package.json` (con el gestor del lockfile),
+   `cargo test`, `go build/vet/test`, `pytest`/`ruff`/`mypy`, `make test`, Gradle, Maven o `dotnet`.
+
+**Protecciones:** las pruebas son de solo lectura para git (Relevo no hace commit, merge, push, deploy ni
+publica nada); cada comando corre con tiempo límite dentro de un contenedor de procesos que se cierra al
+terminar; las correcciones se envían solo si la cuenta tiene margen, con un tope (2 por defecto, máximo 5);
+si una tarea ya pasó las pruebas no se gasta nada más en ella. **Verificar de nuevo** repite las pruebas a mano.
 
 ## Requisitos
 
@@ -130,7 +194,7 @@ El piloto nunca cambia de cuenta por su cuenta.
 ## Instalación
 
 ```powershell
-git clone https://github.com/<tu-usuario>/relevo.git
+git clone https://github.com/zeuspyEC/relevo.git
 cd relevo
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test   # pruebas + compilación en modo release
 .\dist\Relevo.exe
@@ -186,8 +250,8 @@ La primera vez, Windows puede pedir permiso de firewall para que el celular lleg
   original queda en su cuenta. Remote Control no muestra en el celular los mensajes anteriores a la
   copia, aunque Claude sí los tiene.
 - La PC tiene que estar encendida y con sesión iniciada: la consola corre en tu escritorio.
-- Si una conversación sigue abierta en otra ventana, retomarla abre un segundo proceso. La app te
-  avisa cuando una conversación tuvo actividad en los últimos 2 minutos.
+- Relevo no abre dos veces una conversación que ya maneja, y si una conversación tuvo actividad en los
+  últimos 2 minutos (alguien puede estar usándola) solo la abre si lo confirmas.
 
 ## Estructura
 
@@ -203,7 +267,10 @@ src/
 ├─ server.rs       API para el celular y el panel (axum); clave, límites de intentos, cabeceras
 ├─ state.rs        Estado global, vigilancia cada 15 s, avisos de consumo
 ├─ launcher.rs     Abre y vigila la consola de Claude Code; worktrees de git
-├─ pilot.rs        Piloto automático
+├─ pilot.rs        Piloto automático (y cuándo esperar tu decisión)
+├─ queue.rs        Cola de tareas por cuenta, con su ciclo de verificación
+├─ verify.rs       Detecta y ejecuta las pruebas del proyecto; arma el informe
+├─ pace.rs         Pronóstico del ritmo de consumo
 ├─ console.rs      Lee y escribe en consolas de Windows (AttachConsole)
 ├─ chats.rs        Catálogo de conversaciones
 ├─ orca.rs         Cuentas de Orca (CLI)

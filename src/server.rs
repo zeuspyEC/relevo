@@ -384,10 +384,18 @@ async fn api_resume(bytes: Bytes) -> Response {
     let acct = s_of(&v, "accountId").and_then(|id| state::app().snap.read().get(&id).cloned());
     let Some(acct) = acct else { return err(StatusCode::BAD_REQUEST, "Cuenta desconocida.") };
     let Some(sid) = s_of(&v, "sessionId") else { return err(StatusCode::NOT_FOUND, "No encontré esa conversación en la PC.") };
-    let (copy, trust, auto) = (b_of(&v, "allowCopy"), b_of(&v, "allowTrust"), b_of(&v, "autopilot"));
+    let (copy, trust, auto, force) = (b_of(&v, "allowCopy"), b_of(&v, "allowTrust"), b_of(&v, "autopilot"), b_of(&v, "force"));
     blocking(move || {
         // La carpeta y el título salen del disco, nunca del cliente.
         let Some(chat) = chats::find(&sid) else { return err(StatusCode::NOT_FOUND, "No encontré esa conversación en la PC.") };
+        // Control: Relevo solo interviene donde se lo pides. No abre una conversación que ya maneja,
+        // ni una que está en uso en otra ventana salvo confirmación expresa.
+        if let Some(open) = launcher::open_for_session(&chat.session_id) {
+            return err(StatusCode::CONFLICT, format!("Esa conversación ya está abierta por Relevo («{}»).", open.title));
+        }
+        if chat.active_now() && !force {
+            return err(StatusCode::CONFLICT, "Esa conversación tuvo actividad hace menos de 2 minutos: puede que alguien la esté usando. Confirma para abrirla igual.");
+        }
         match launcher::start(&acct, &chat.session_id, chat.cwd.as_deref(), &chat.title, copy, trust, auto) {
             Ok(l) => {
                 state::notify("Relevo", &format!("Desde el celular: «{}» se abrió con {}.", chat.title, acct.label()), false);

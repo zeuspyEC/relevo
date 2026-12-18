@@ -18,6 +18,7 @@ pub mod state;
 pub mod system;
 pub mod usage;
 pub mod util;
+pub mod verify;
 
 /// Versión que se muestra en el panel.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

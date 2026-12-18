@@ -1,0 +1,46 @@
+# Cambios
+
+## 2.0.0 (sin publicar)
+
+### Nuevo
+- **Todo el lado de la PC en Rust.** Un solo ejecutable con la bandeja nativa de Win32, el panel
+  (WebView2 vía wry) y el servidor (axum + tokio). Ya no hace falta .NET. El medidor del statusLine
+  también es Rust (`Relevo.Medidor.exe`).
+- **Cola de tareas por cuenta.** Las tareas se ejecutan una tras otra, cada una en su propia rama y
+  worktree, solo cuando la cuenta tiene margen. Opción para empezar después del próximo reinicio.
+- **Ritmo de consumo.** Pronóstico del consumo semanal y de 5 horas al reinicio, con presupuesto por día
+  u hora, y aviso cuando vas camino de agotar la semana.
+- **Verificación automática al terminar cada tarea.**
+  - Ejecuta los comandos reales del proyecto, tomados de `.relevo.json`, de las secciones de pruebas de
+    la documentación o de los manifiestos. Nunca inventa comandos.
+  - Si fallan, le envía los errores a Claude en la misma sesión, con un tope de correcciones.
+  - Estados visibles: En ejecución, Ejecutando pruebas, Corrigiendo errores, Verificada, Requiere
+    revisión y Fallida.
+  - Detalle por comando: salida, código de salida, duración, archivos cambiados y cada ronda.
+  - Registros en `%LOCALAPPDATA%\Relevo\verify\`.
+  - Botón **Verificar de nuevo**.
+- **El piloto espera tus decisiones.**
+  - Si Claude te pide una decisión, el piloto no responde por ti: un menú de opciones o una pregunta
+    técnica, de costos, de borrar, publicar, producción, credenciales y similares.
+  - Marca la sesión como «Espera tu decisión», te avisa y retoma cuando contestas.
+  - Lo trivial sí lo responde desde la primera vez: si Claude ofrece algo extra, le dice que no hace
+    falta, y si pregunta si sigue con lo pedido, le dice que sí.
+
+### Cambiado
+- El piloto ya no elige la opción recomendada en los menús: eso es una decisión del usuario.
+- El tope de «continúa» baja de 40 a 12, y el piloto se detiene en cuanto Claude repite la misma
+  respuesta. Antes podía insistir decenas de veces y gastar uso sin avanzar.
+- Retomar una conversación:
+  - si Relevo ya la tiene abierta, no la abre otra vez;
+  - si tuvo actividad en los últimos 2 minutos, solo la abre si lo confirmas, para no meterse en una
+    conversación que alguien está usando.
+- Las teclas de control se envían de a una, y el aviso de confianza de carpeta se reintenta si sigue en
+  pantalla.
+- Los comandos de verificación corren dentro de un contenedor de procesos de Windows (Job Object). Al
+  vencer el tiempo límite se cierra exactamente ese árbol de procesos. Antes se usaba `taskkill /T`, que
+  podía alcanzar procesos ajenos.
+
+### Seguridad
+- Relevo no hace commit, merge, push, deploy ni publica nada por su cuenta. Las verificaciones solo
+  leen git.
+- Sigue sin cambiar de cuenta de forma automática al llegar al límite.

@@ -27,6 +27,8 @@ pub struct LaunchState {
     pub pilot_note: Option<String>,
     pub nudges: u32,
     pub answers: u32,
+    /// Mensaje que el piloto debe escribirle a Claude en cuanto pueda (p. ej. los errores de la verificación).
+    pub inbox: Option<String>,
 }
 
 #[derive(Debug)]
@@ -42,6 +44,8 @@ pub struct Launch {
     pub config_dir: String,
     pub is_new: bool,
     pub cwd: Option<String>,
+    /// Carpeta donde trabaja Claude (el worktree de la rama, o la del proyecto).
+    pub work_dir: String,
     pub prompt: Option<String>,
     pub model: Option<String>,
     pub branch: Option<String>,
@@ -102,6 +106,17 @@ pub fn recent() -> Vec<Arc<Launch>> {
     v
 }
 
+/// Sesión de Relevo todavía abierta para esa conversación (para no abrirla dos veces).
+pub fn open_for_session(session_id: &str) -> Option<Arc<Launch>> {
+    ALL.lock()
+        .values()
+        .find(|l| {
+            let s = l.st.lock();
+            l.session_id == session_id && !matches!(s.status.as_str(), "error" | "closed") && s.pilot != "stopped" && console::alive(s.pid)
+        })
+        .cloned()
+}
+
 pub fn get(id: &str) -> Option<Arc<Launch>> {
     ALL.lock().get(id).cloned()
 }
@@ -155,6 +170,7 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
         config_dir: spec.account.config_dir.clone(),
         is_new: spec.is_new,
         cwd: spec.repo,
+        work_dir: spec.dir.clone(),
         prompt: spec.prompt.clone(),
         model: spec.model,
         branch: spec.branch,
@@ -168,6 +184,7 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
             pilot_note: None,
             nudges: 0,
             answers: 0,
+            inbox: None,
         }),
     });
     ALL.lock().insert(l.id.clone(), l.clone());
@@ -332,6 +349,8 @@ pub fn retry(old: &Launch, account: &Account, cwd: Option<&str>) -> Result<Arc<L
 pub static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https://claude\.ai/code/session_[A-Za-z0-9_-]+").unwrap());
 static COPY_SELECTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[>❯›]\s*Copy to .+ and continue").unwrap());
 static UI_READY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Claude Code v\d|mode on|for shortcuts|/rc active").unwrap());
+/// Aviso de confianza de Claude Code (según la versión dice «folder» o «repository»).
+pub static TRUST_PROMPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Yes, I trust this (folder|repository|directory|project)").unwrap());
 static TRUST_NO_SELECTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[>❯›]\s*No, exit").unwrap());
 pub static SELECTED_OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*[>❯›]\s*(?:\d+\.\s*)?(?P<opt>\S.*)$").unwrap());
@@ -435,7 +454,7 @@ fn watch(l: &Launch, p: &ConsoleProcess) {
             } else if !l.allow_copy {
                 l.set(Some("copy-needed"), Some(Some("La sesión es de otra cuenta: Claude pide confirmar la copia en la PC.".into())));
             }
-        } else if text.contains("Yes, I trust this folder") {
+        } else if TRUST_PROMPT.is_match(&text) {
             dialog = true;
             // Si a los 5 s sigue la misma pantalla con «No» marcado, las teclas no llegaron: se reintenta.
             if trust_answered && trust_at.elapsed() > Duration::from_secs(5) && trust_tries < 4 {
@@ -567,6 +586,17 @@ pub mod git {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trust_prompt_variants() {
+        let new = " Trust this repository?\n\n ❯ No, exit\n   Yes, I trust this repository\n\n enter to confirm · esc to cancel";
+        let old = " ❯ No, exit\n   Yes, I trust this folder";
+        for t in [new, old] {
+            assert!(super::TRUST_PROMPT.is_match(t));
+            assert!(super::TRUST_NO_SELECTED.is_match(t));
+        }
+        assert!(!super::TRUST_PROMPT.is_match("● Listo, npm test pasa."));
+    }
+
     use super::*;
 
     #[test]

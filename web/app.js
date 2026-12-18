@@ -175,14 +175,56 @@ function paceRow(p) {
 }
 
 // ── Cola de tareas
-const QSTATUS = { pending: 'EN COLA', running: 'EN CURSO', done: 'LISTA', attention: 'REVISAR', failed: 'FALLÓ', cancelled: 'CANCELADA' };
+const QSTATUS = {
+  pending: 'EN COLA', running: 'EN EJECUCIÓN', verifying: 'EJECUTANDO PRUEBAS', fixing: 'CORRIGIENDO ERRORES',
+  verified: 'VERIFICADA', attention: 'REQUIERE REVISIÓN', failed: 'FALLIDA', cancelled: 'CANCELADA', done: 'TERMINADA · SIN VERIFICAR',
+};
+const CHECK_ICON = { passed: '✓', failed: '✗', timeout: '⏱', error: '!' };
+function fmtMs(ms) { return ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms / 60000) + ' min'; }
+// Resultado de la verificación: qué se ejecutó, qué pasó y qué falló (con la salida).
+// Lo que Claude te pregunta, a la vista: es lo que necesitas para decidir.
+function decisionBox(t) {
+  const l = t.launch;
+  if (!l || l.pilot !== 'decision' || !l.pilotNote) return null;
+  const m = l.pilotNote.match(/«([\s\S]*)»/);
+  return h('div', { class: 'qask', role: 'status' },
+    h('span', { class: 'qask-k' }, 'Claude pregunta'),
+    h('p', {}, m ? m[1] : l.pilotNote),
+    h('span', { class: 'qask-hint' }, 'Contéstale en la app de Claude; el piloto sigue cuando respondas.'));
+}
+function verifyBox(t) {
+  const reps = t.reports || [];
+  if (!reps.length) return null;
+  const last = reps[reps.length - 1];
+  const failed = last.checks.filter(c => c.status !== 'passed').length;
+  const rounds = reps.map(r => { const f = r.checks.filter(c => c.status !== 'passed').length; return 'R' + r.round + (f ? ' ✗' + f : ' ✓'); }).join(' → ');
+  const changes = last.changedFiles + ' archivo' + (last.changedFiles === 1 ? '' : 's') + ' cambiado' + (last.changedFiles === 1 ? '' : 's') + (last.newCommits ? ' · ' + last.newCommits + ' commit' + (last.newCommits === 1 ? '' : 's') : '');
+  return h('details', { class: 'vbox' + (failed ? ' bad' : ' ok') },
+    h('summary', {},
+      h('span', { class: 'vsum' }, failed ? failed + ' de ' + last.checks.length + ' fallaron' : 'Pasaron ' + last.checks.length + ' de ' + last.checks.length),
+      h('span', { class: 'vrounds' }, rounds + (t.maxFixes ? ' · correcciones ' + t.fixes + '/' + t.maxFixes : ''))),
+    h('div', { class: 'vmeta' }, changes),
+    last.checks.map(c => h('details', { class: 'vcheck ' + c.status },
+      h('summary', {},
+        h('span', { class: 'vicon' }, CHECK_ICON[c.status] || '?'),
+        h('span', { class: 'vname' }, c.command || c.name),
+        h('span', { class: 'vtime' }, (c.code != null && c.status !== 'passed' ? 'código ' + c.code + ' · ' : '') + fmtMs(c.ms))),
+      h('div', { class: 'vsrc' }, 'origen: ' + c.source),
+      c.tail ? h('pre', { class: 'vtail' }, c.tail) : null)));
+}
 function renderQueue() {
   const q = state.queue || [];
   $('queue-wrap').hidden = q.length === 0;
-  const open = q.filter(t => t.status === 'pending' || t.status === 'running').length;
+  const open = q.filter(t => ['pending', 'running', 'verifying', 'fixing'].includes(t.status)).length;
   $('queue-count').textContent = open ? open + ' activa' + (open === 1 ? '' : 's') : '';
-  const box = $('queue'); box.replaceChildren();
+  const box = $('queue');
+  // Conserva qué detalles estaban abiertos al refrescar.
+  const wasOpen = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.k));
+  box.replaceChildren();
   for (const t of q) box.append(queueCard(t));
+  for (const card of box.querySelectorAll('.qtask')) {
+    card.querySelectorAll('details').forEach((d, i) => { d.dataset.k = card.dataset.id + ':' + i; if (wasOpen.has(d.dataset.k)) d.open = true; });
+  }
 }
 function queueCard(t) {
   const meta = [short(t.account), t.folder, t.branch, t.model ? t.model.toUpperCase() : null].filter(Boolean).join(' · ');
@@ -191,22 +233,25 @@ function queueCard(t) {
   if (t.status === 'pending') {
     btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'up'), 'aria-label': 'Subir en la cola' }, '↑ Subir'));
     btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'cancel') }, 'Cancelar'));
-  } else if (t.status === 'running') {
+  } else if (t.status === 'running' || t.status === 'verifying' || t.status === 'fixing') {
     if (link) btns.push(h('a', { class: 'btn-sm', href: link, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, link) }, 'Abrir en Claude'));
     btns.push(h('button', { class: 'btn-sm', onclick: () => { if (confirm('¿Cancelar la tarea? El piloto se apaga y la consola queda abierta en la PC.')) queueDo(t, 'cancel'); } }, 'Cancelar'));
   } else {
     if (link && t.status !== 'failed') btns.push(h('a', { class: 'btn-sm', href: link, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, link) }, 'Ver en Claude'));
-    btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'retry') }, 'Repetir'));
+    if (t.status !== 'cancelled' && t.status !== 'failed') btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'verify') }, 'Verificar de nuevo'));
+    btns.push(h('button', { class: 'btn-sm', onclick: () => { if (confirm('¿Repetir la tarea desde cero? Se abrirá una sesión nueva en su rama.')) queueDo(t, 'retry'); } }, 'Repetir'));
     btns.push(h('button', { class: 'btn-sm', onclick: () => queueDo(t, 'remove') }, 'Quitar'));
   }
-  return h('div', { class: 'qtask ' + t.status },
+  return h('div', { class: 'qtask ' + t.status + (t.launch && t.launch.pilot === 'decision' ? ' decision' : ''), 'data-id': t.id },
     h('div', { class: 'qhead' },
-      h('span', { class: 'qstate' }, QSTATUS[t.status] || t.status),
-      h('span', { class: 'qtime' }, t.status === 'running' && t.startedAt ? 'desde ' + ago(t.startedAt)
+      h('span', { class: 'qstate' }, t.launch && t.launch.pilot === 'decision' && t.status !== 'verified' ? 'ESPERA TU DECISIÓN' : (QSTATUS[t.status] || t.status)),
+      h('span', { class: 'qtime' }, (t.status === 'running' || t.status === 'verifying' || t.status === 'fixing') && t.startedAt ? 'desde ' + ago(t.startedAt)
         : t.finishedAt ? ago(t.finishedAt) : t.notBefore ? 'desde ' + when(t.notBefore) : ago(t.createdAt))),
     h('div', { class: 't' }, t.title),
     h('div', { class: 'meta' }, meta),
     t.note ? h('div', { class: 'qnote' }, t.note) : null,
+    decisionBox(t),
+    verifyBox(t),
     h('div', { class: 'qbtns' }, btns));
 }
 async function queueDo(t, action) {
@@ -270,10 +315,10 @@ function launchCard(l) {
 const PILOT = {
   off: 'Piloto apagado', waiting: 'Piloto listo', working: 'Claude trabajando', nudged: 'Pidió continuar',
   question: 'Respondió una pregunta', permission: 'Espera tu permiso', limit: 'Esperando reinicio del límite',
-  done: 'Trabajo terminado', stuck: 'Piloto en pausa', stopped: 'Piloto detenido',
+  done: 'Trabajo terminado', stuck: 'Piloto en pausa', stopped: 'Piloto detenido', decision: 'Espera tu decisión',
 };
 function pilotRow(l) {
-  const cls = l.pilot === 'permission' || l.pilot === 'stuck' ? ' alert' : l.pilot === 'done' ? ' done' : l.autopilot ? ' on' : '';
+  const cls = l.pilot === 'permission' || l.pilot === 'stuck' || l.pilot === 'decision' ? ' alert' : l.pilot === 'done' ? ' done' : l.autopilot ? ' on' : '';
   return h('div', { class: 'pilot' + cls },
     h('div', { class: 'pilot-head' },
       h('span', { class: 'pilot-dot' }),
@@ -357,12 +402,15 @@ function closeSheet() { $('sheet').hidden = true; current = null; }
 
 async function startRemote() {
   if (!current || !chosenAccount) return;
+  // Relevo no se mete en una conversación que alguien puede estar usando, salvo que lo confirmes.
+  const force = current.activeNow && confirm('Esta conversación tuvo actividad hace menos de 2 minutos: puede que alguien la esté usando en otra ventana. ¿Abrirla igual?');
+  if (current.activeNow && !force) return;
   const btn = $('sheet-go'); btn.disabled = true;
   try {
     const needsCopy = current.ownerId !== chosenAccount.id;
     const l = await api('/api/resume', {
       method: 'POST',
-      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked, autopilot: $('autopilot').checked },
+      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked, autopilot: $('autopilot').checked, force },
     });
     closeSheet();
     toast('Abriendo en la PC…');

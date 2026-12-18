@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#18181b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Claude Remoto</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Claude Remoto</h1>
+      <p id="pc" class="muted">Conectando…</p>
+    </div>
+    <button id="refresh" class="icon-btn" aria-label="Actualizar">⟳</button>
+  </header>
+
+  <main id="app">
+    <section id="pair" hidden>
+      <div class="card">
+        <h2>Empareja este celular</h2>
+        <p class="muted">En la PC, abre la bandeja → <b>Celular</b> → <b>Mostrar QR</b> y escanéalo. O pega aquí la clave:</p>
+        <form id="pair-form">
+          <input id="pair-key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Clave de emparejamiento">
+          <button class="primary" type="submit">Guardar</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="main" hidden>
+      <div id="error" class="banner" hidden></div>
+      <h3 class="section">Cuentas</h3>
+      <div id="accounts"></div>
+
+      <div id="launches-wrap" hidden>
+        <h3 class="section">Abiertas desde aquí</h3>
+        <div id="launches"></div>
+      </div>
+
+      <h3 class="section">Conversaciones</h3>
+      <input id="search" type="search" placeholder="Buscar por título o carpeta">
+      <div id="chats"></div>
+    </section>
+  </main>
+
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-body">
+      <div class="grabber"></div>
+      <h2 id="sheet-title"></h2>
+      <p id="sheet-sub" class="muted"></p>
+      <h3 class="section">Continuar con</h3>
+      <div id="sheet-accounts"></div>
+      <div id="sheet-copy" class="note" hidden>
+        <label><input type="checkbox" id="allow-copy" checked> Copiar la conversación a esta cuenta</label>
+        <p class="muted">La conversación es de otra cuenta. Claude Code pide confirmar la copia; el original se queda en su cuenta. El celular no mostrará los mensajes anteriores, pero Claude sí los tiene.</p>
+      </div>
+      <div class="note">
+        <label><input type="checkbox" id="allow-trust" checked> Si Claude pregunta por la carpeta, confiar en ella</label>
+      </div>
+      <div id="sheet-warn" class="note warn" hidden></div>
+      <div class="row">
+        <button id="sheet-cancel">Cancelar</button>
+        <button id="sheet-go" class="primary">Iniciar en la PC</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

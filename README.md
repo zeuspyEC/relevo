@@ -1,0 +1,152 @@
+<div align="center">
+
+# Claude Remoto
+
+**Retoma cualquiera de tus conversaciones de Claude Code desde el celular, estés donde estés.**
+Una app de bandeja para Windows que vigila el consumo de tus cuentas, y una app web para el celular
+que abre la conversación que elijas en tu PC con **Remote Control** activado.
+
+![Portada](docs/portada.png)
+
+![.NET 10](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows)
+![Tailscale](https://img.shields.io/badge/acceso%20remoto-Tailscale-242424?logo=tailscale)
+![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)
+
+</div>
+
+---
+
+## ¿Para qué sirve?
+
+Claude Code tiene **Remote Control**: una sesión que corre en tu PC se puede seguir desde la app de Claude
+en el celular. El problema es que hay que **iniciarla en la PC**. Si estás fuera de casa y quieres
+continuar otro proyecto, o tu cuenta llegó al límite y quieres seguir con otra, necesitas estar frente al
+teclado.
+
+**Claude Remoto** resuelve eso:
+
+1. Desde el celular ves tus cuentas, su consumo y **todas tus conversaciones**.
+2. Tocas una, eliges con qué cuenta seguir y pulsas **Iniciar en la PC**.
+3. La PC abre `claude --resume <sesión> --remote-control`, responde sola los avisos que tú autorizaste
+   y te devuelve el enlace. Pulsas **Abrir en Claude** y sigues trabajando.
+
+<div align="center">
+<img src="docs/demo-movil.gif" width="300" alt="Demo en el celular">
+</div>
+
+## Funciones
+
+| | |
+|---|---|
+| **Consumo en vivo** | Uso de 5 horas y semanal de cada cuenta, con hora de reinicio. Ícono de bandeja con anillo de progreso. |
+| **Avisos** | Notificación al llegar a un umbral (85 % por defecto) y al alcanzar el límite. |
+| **Varias cuentas** | Lee las cuentas de [Orca](https://github.com/stablyai/orca) y cambia la cuenta en uso con un clic, desde la PC o el celular. |
+| **Todas tus conversaciones** | Lista las conversaciones interactivas de `~/.claude/projects` con su título, carpeta y la cuenta que las creó. |
+| **Retomar con Remote Control** | Abre la conversación en una consola visible de la PC y obtiene el enlace de Remote Control. |
+| **Entre cuentas** | Si la conversación es de otra cuenta, confirma el aviso oficial de Claude Code «Copy to … and continue» (solo si lo autorizas). |
+| **Fuera de casa** | El celular se conecta por **Tailscale**: cifrado, sin abrir puertos en el router, desde cualquier red. |
+| **Siempre lista** | Arranca con Windows y evita que la PC se suspenda mientras el acceso del celular está activo. |
+| **Modo demo** | `ClaudeBandeja.exe --demo` oculta correos, títulos, nombre del equipo e IP para hacer capturas públicas. |
+
+<div align="center">
+<img src="docs/panel-escritorio.png" width="330" alt="Panel de la bandeja">
+<img src="docs/movil-conversaciones.png" width="270" alt="Conversaciones en el celular">
+<img src="docs/movil-retomar.png" width="270" alt="Retomar en el celular">
+</div>
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+    subgraph PC["Tu PC (Windows)"]
+        CC["Claude Code<br/>(cada cuenta)"] -- "statusLine (JSON con rate_limits)" --> M["Medidor<br/>ClaudeBandeja.Medidor.exe"]
+        M -- "reenvía igual" --> O["statusLine anterior<br/>(p. ej. el de Orca)"]
+        M -- "usage/*.json" --> B["Bandeja<br/>ClaudeBandeja.exe"]
+        P["~/.claude/projects/*.jsonl"] --> B
+        B -- "orca account list/select" --> OR["Orca CLI"]
+        B -- "claude --resume … --remote-control" --> K["Consola con Claude Code"]
+        B -. "lee la consola y responde<br/>solo los avisos autorizados" .-> K
+    end
+    Phone["Celular<br/>(app web)"] -- "HTTP + clave · Tailscale" --> B
+    K -- "Remote Control" --> Claude["App de Claude<br/>en el celular"]
+```
+
+- **Medidor de consumo.** Claude Code envía a su `statusLine` un JSON con `rate_limits` (uso de 5 h y
+  semanal). El medidor guarda una copia por cuenta y reenvía exactamente lo mismo al `statusLine` que ya
+  tenías, así que nada deja de funcionar. Al conectarlo se guarda una copia de seguridad de `settings.json`,
+  y «Desconectar medidor» deja todo como estaba.
+- **Conversaciones.** Cada archivo `.jsonl` empieza con un registro `session-owner` que indica la cuenta
+  que lo creó. Se descartan las sesiones de scripts (`sdk-*`).
+- **Lanzador.** Abre la conversación en una consola visible y lee su texto (`AttachConsole` +
+  `ReadConsoleOutputCharacter`) para detectar el enlace `claude.ai/code/session_…` y los avisos de
+  Claude Code. Solo escribe en la consola si tú lo autorizaste en esa petición.
+- **Servidor para el celular.** Kestrel escucha **solo** en `127.0.0.1` y en la IP de Tailscale. Cada
+  petición a `/api` exige la clave de emparejamiento (comparación en tiempo constante, bloqueo tras 8
+  intentos fallidos). La carpeta y el ID que se abren salen del disco, nunca del celular.
+
+## Requisitos
+
+- Windows 10 u 11, con el [SDK de .NET 10](https://dotnet.microsoft.com/download) para compilar.
+- [Claude Code](https://code.claude.com) con un plan que incluya Remote Control (Pro, Max, Team o Enterprise).
+- [Orca](https://github.com/stablyai/orca), si usas más de una cuenta (es de donde se leen las cuentas).
+- [Tailscale](https://tailscale.com) en la PC y en el celular, con la misma cuenta, para usarlo fuera de casa.
+
+## Instalación
+
+```powershell
+git clone https://github.com/<tu-usuario>/claude-remoto.git
+cd claude-remoto
+powershell -ExecutionPolicy Bypass -File build.ps1
+.\dist\ClaudeBandeja.exe
+```
+
+1. Haz clic en el ícono de la bandeja → **Conectar medidor de consumo**.
+2. Activa **Iniciar con Windows**.
+3. En **Celular**, activa el interruptor y pulsa **Mostrar QR**.
+4. En el celular (con Tailscale conectado), escanea el QR y luego, en el menú de Chrome,
+   elige **Añadir a pantalla de inicio**. La clave queda guardada: no tendrás que volver a escanear.
+
+La primera vez, Windows puede pedir permiso de firewall para que el celular llegue a la PC por Tailscale.
+
+## Seguridad y privacidad
+
+- Nada sale de tus dispositivos: no hay servidores de terceros. El celular habla directamente con tu PC
+  por la red privada de Tailscale.
+- La clave de emparejamiento se guarda en `%LOCALAPPDATA%\ClaudeBandeja\settings.json`. **Nueva clave**
+  invalida al instante todos los celulares emparejados.
+- La app no lee ni guarda credenciales de Claude. Usa el binario oficial de Claude Code y su inicio de
+  sesión, sin modificarlos.
+- Registro de actividad en `%LOCALAPPDATA%\ClaudeBandeja\bandeja.log`.
+
+## Lo que hace y lo que no
+
+- **No cambia de cuenta por sí sola** cuando llegas al límite: te avisa y tú decides, desde la PC o
+  desde el celular. Revisa las [condiciones de uso de Anthropic](https://www.anthropic.com/legal/consumer-terms)
+  y su [política de uso](https://www.anthropic.com/legal/aup) para tu caso.
+- Retomar con otra cuenta usa la función oficial de Claude Code que **copia** la conversación; el
+  original queda en su cuenta. Remote Control no muestra en el celular los mensajes anteriores a la
+  copia, aunque Claude sí los tiene.
+- La PC tiene que estar encendida y con sesión iniciada: la consola corre en tu escritorio.
+- Si una conversación sigue abierta en otra ventana, retomarla abre un segundo proceso. La app te
+  avisa cuando una conversación tuvo actividad en los últimos 2 minutos.
+
+## Estructura
+
+```
+src/
+├─ App/            Bandeja (WinForms) + servidor (Kestrel) + app web embebida
+│  ├─ TrayApp.cs   Ícono, avisos, acciones
+│  ├─ PanelForm.cs Panel emergente
+│  ├─ Launcher.cs  Abre y vigila la consola de Claude Code
+│  ├─ Remote.cs    API para el celular
+│  ├─ Chats.cs     Catálogo de conversaciones
+│  └─ web/         App web (HTML/CSS/JS sin dependencias)
+├─ Tap/            Medidor que se engancha al statusLine
+└─ Shared/         Rutas compartidas
+```
+
+---
+
+Proyecto independiente: **no está afiliado ni respaldado por Anthropic**. Claude y Claude Code son
+marcas de Anthropic.

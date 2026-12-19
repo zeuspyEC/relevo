@@ -91,8 +91,8 @@ flowchart TB
 
 <p align="center">
 <img src="docs/movil-conversaciones.png" width="31%" alt="Todas tus conversaciones">
-<img src="docs/demo-movil.gif" width="31%" alt="Retomar una conversación en la PC">
-<img src="docs/panel-escritorio.png" width="31%" alt="Panel de la bandeja en la PC">
+<img src="docs/movil-retomar.png" width="31%" alt="Retomar una conversación en la PC con la cuenta que elijas">
+<img src="docs/movil-proyectos.png" width="31%" alt="Proyectos de la PC y de GitHub">
 </p>
 
 Tocas una conversación, eliges con qué cuenta seguir y pulsas **Iniciar en la PC**. La PC abre

@@ -37,7 +37,7 @@ async function api(path, options) {
     opts.body = JSON.stringify(opts.body);
   }
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
+  const timer = setTimeout(() => ctrl.abort(), opts.timeout || 12000);
   let res;
   try { res = await fetch(path, Object.assign(opts, { signal: ctrl.signal })); }
   catch { throw new Error('offline'); }
@@ -611,12 +611,13 @@ window.addEventListener('scroll', () => { document.querySelector('.top').classLi
 // ── Nuevo chat
 let newAccount = null, newModel = '';
 const NEW_FOLDER = '__new__';
-function openNew() {
+function openNew(folder) {
   if (!state) return;
   const sel = $('new-folder'); sel.replaceChildren();
   sel.append(h('option', { value: NEW_FOLDER }, '+ Carpeta nueva en Documentos'));
   for (const f of state.folders || []) sel.append(h('option', { value: f.path, 'data-git': f.git ? '1' : '' }, f.name + (f.git ? '  · git' : '')));
   sel.value = (state.folders && state.folders[1]) ? state.folders[1].path : NEW_FOLDER;
+  if (typeof folder === 'string' && [...sel.options].some(o => o.value.toLowerCase() === folder.toLowerCase())) sel.value = [...sel.options].find(o => o.value.toLowerCase() === folder.toLowerCase()).value;
   newAccount = state.accounts.slice().sort((x, y) => (pctOf(x.fiveHour) || 0) - (pctOf(y.fiveHour) || 0))[0] || null;
   newModel = '';
   $('new-branch').value = ''; $('new-prompt').value = ''; $('new-folder-name').value = ''; $('new-after-reset').checked = false;
@@ -694,7 +695,7 @@ async function createNew() {
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
   finally { btn.disabled = false; }
 }
-$('new-chat').addEventListener('click', openNew);
+$('new-chat').addEventListener('click', () => openNew());
 $('new-folder').addEventListener('change', renderNew);
 $('new-git').addEventListener('change', renderNew);
 $('new-cancel').addEventListener('click', () => { $('new-sheet').hidden = true; });
@@ -718,10 +719,112 @@ document.addEventListener('keydown', (e) => {
 $('pair-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const v = $('pair-key').value.trim();
-  if (v) { localStorage.setItem(KEY, v); load(); }
+  if (v) { localStorage.setItem(KEY, v); load(); loadProjects(false); }
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(() => { if (!document.hidden && key()) load(); }, 15000);
+// ───── Proyectos: tus repos de Documentos y de GitHub ─────
+let projects = null, ptab = 'local', pshown = 6, ploading = false;
+const SYNC = {
+  'al-dia': ['Al día con GitHub', 'ok'], 'atrasado': ['Hay cambios nuevos en GitHub', 'warn'],
+  'atrasado-con-cambios': ['GitHub tiene cambios nuevos y tú, cambios sin guardar', 'warn'],
+  'sin-subir': ['Tienes commits sin subir', 'info'], 'divergente': ['Tu rama y GitHub se separaron', 'bad'], 'sin-remoto': ['Solo en esta PC', 'dim'],
+};
+async function loadProjects(force) {
+  if (ploading) return; ploading = true;
+  const btn = $('proj-refresh'); btn.disabled = true; btn.textContent = 'Revisando…';
+  try {
+    projects = await api('/api/projects' + (force ? '?refresh=1' : ''), { timeout: 30000 }); renderProjects();
+    // Mientras la PC consulta GitHub (git fetch en segundo plano), se vuelve a pedir la lista.
+    if (projects.checking) setTimeout(() => loadProjects(false), 4000);
+  }
+  catch (e) { if (e.message !== '401') $('projects').replaceChildren(h('div', { class: 'empty' }, 'No pude leer los proyectos: ' + e.message)); }
+  finally { ploading = false; btn.disabled = false; btn.textContent = 'Revisar GitHub'; }
+}
+function setTab(t) {
+  ptab = t; pshown = 6;
+  for (const x of ['local', 'github']) { const b = $('ptab-' + x); b.classList.toggle('on', x === t); b.setAttribute('aria-selected', String(x === t)); }
+  renderProjects();
+}
+function renderProjects() {
+  const box = $('projects'); if (!projects) return;
+  const loc = projects.local || [], gh = projects.github || [];
+  $('proj-count').textContent = loc.length ? String(loc.length).padStart(2, '0') : '';
+  $('ptab-github').textContent = 'En GitHub' + (gh.length ? ' · ' + gh.length : '');
+  $('ptab-local').textContent = 'En esta PC' + (loc.length ? ' · ' + loc.length : '');
+  box.replaceChildren();
+  if (projects.checking) box.append(h('div', { class: 'proj-checking' }, 'Comparando con GitHub…'));
+  const list = ptab === 'local' ? loc : gh;
+  if (ptab === 'github' && projects.githubError) box.append(h('div', { class: 'empty' }, projects.githubError));
+  if (!list.length) { hiddenRow(box); if (!(ptab === 'github' && projects.githubError)) box.append(h('div', { class: 'empty' }, ptab === 'local' ? 'No hay repositorios git en Documentos.' : 'No hay repositorios en tu GitHub.')); return; }
+  for (const p of list.slice(0, pshown)) box.append(ptab === 'local' ? localCard(p) : githubCard(p));
+  if (list.length > pshown) box.append(h('button', { class: 'more', onclick: () => { pshown += 10; renderProjects(); } }, 'Ver más (' + (list.length - pshown) + ')'));
+  hiddenRow(box);
+}
+function localCard(p) {
+  let [label, tone] = SYNC[p.sync] || ['', 'dim'];
+  const n = (k, w) => k + ' commit' + (k === 1 ? '' : 's') + ' ' + w;
+  if (p.sync === 'atrasado' || p.sync === 'atrasado-con-cambios') label = 'GitHub tiene ' + n(p.behind, p.behind === 1 ? 'nuevo' : 'nuevos');
+  if (p.sync === 'sin-subir') label = n(p.ahead, 'sin subir');
+  if (p.sync === 'divergente') label = n(p.ahead, 'tuyos') + ' y ' + n(p.behind, 'de GitHub') + ': se separaron';
+  const btns = [h('button', { class: 'btn-sm primary-sm', onclick: () => openNew(p.path) }, 'Nuevo chat')];
+  if (p.sync === 'atrasado') btns.unshift(h('button', { class: 'btn-sm warn-sm', onclick: () => updateProject(p) }, 'Actualizar'));
+  if (p.chats) btns.push(h('button', { class: 'btn-sm', onclick: () => { $('search').value = p.name; shown = PAGE; renderChats(); $('search').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, p.chats + (p.chats === 1 ? ' conversación' : ' conversaciones')));
+  if (p.github) { const url = 'https://github.com/' + p.github; btns.push(h('a', { class: 'btn-sm', href: url, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, url) }, 'GitHub')); }
+  return h('div', { class: 'proj' },
+    projHead(p.name, p.branch, p.name),
+    h('div', { class: 'proj-sync ' + tone }, label, p.dirty ? h('span', { class: 'proj-dirty' }, ' · ' + p.dirty + ' archivo' + (p.dirty === 1 ? '' : 's') + ' sin guardar') : null),
+    p.lastAt ? h('div', { class: 'meta' }, ago(p.lastAt) + ' · ' + p.lastSubject) : null,
+    p.sync === 'atrasado-con-cambios' || p.sync === 'divergente' ? h('div', { class: 'proj-tip' }, 'Para traer lo de GitHub, primero guarda o sube tus cambios en la PC; Relevo no los pisa.') : null,
+    h('div', { class: 'qbtns' }, btns));
+}
+function githubCard(r) {
+  const btns = [];
+  if (r.local) btns.push(h('button', { class: 'btn-sm primary-sm', onclick: () => openNew(r.local) }, 'Nuevo chat'));
+  else if (r.folder) btns.push(h('button', { class: 'btn-sm primary-sm', onclick: () => openNew(r.folder) }, 'Nuevo chat en la carpeta'));
+  else btns.push(h('button', { class: 'btn-sm primary-sm', onclick: () => cloneProject(r) }, 'Clonar en Documentos'));
+  btns.push(h('a', { class: 'btn-sm', href: r.url, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, r.url) }, 'GitHub'));
+  return h('div', { class: 'proj' },
+    projHead(r.nameWithOwner, r.private ? 'privado' : '', r.name),
+    h('div', { class: 'proj-sync ' + (r.local ? 'ok' : r.folder ? 'warn' : 'dim') }, r.local ? 'En esta PC' : r.folder ? 'Hay una carpeta «' + r.name + '» en Documentos, pero no es este repo' : 'No está en esta PC'),
+    r.description ? h('div', { class: 'meta' }, r.description) : null,
+    h('div', { class: 'meta' }, [r.language, r.updatedAt ? 'actualizado ' + ago(Date.parse(r.updatedAt)) : null].filter(Boolean).join(' · ')),
+    h('div', { class: 'qbtns' }, btns));
+}
+function projHead(title, tag, hideName) {
+  return h('div', { class: 'proj-head' }, h('span', { class: 't', title }, title), tag ? h('span', { class: 'proj-branch' }, tag) : null,
+    h('button', { class: 'proj-hide', title: 'Ocultar este proyecto', 'aria-label': 'Ocultar ' + title, onclick: () => hideProject(hideName, true) }, 'Ocultar'));
+}
+function hiddenRow(box) {
+  const hid = projects.hidden || [];
+  if (!hid.length || box.querySelector('.proj-hidden')) return;
+  const d = h('details', { class: 'proj-hidden' }, h('summary', {}, 'Ocultos (' + hid.length + ')'),
+    h('div', { class: 'qbtns' }, hid.map(n => h('button', { class: 'btn-sm', title: 'Volver a mostrar', onclick: () => hideProject(n, false) }, 'Mostrar ' + n))));
+  box.append(d);
+}
+async function hideProject(name, hide) {
+  if (hide && !confirm('¿Ocultar «' + name + '» de Proyectos? Podrás mostrarlo de nuevo desde «Ocultos».')) return;
+  try { const r = await api('/api/projects/hide', { method: 'POST', body: { name, hide } }); projects = r.projects; renderProjects(); toast(hide ? 'Oculto: ' + name : 'Visible de nuevo: ' + name); }
+  catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+}
+async function updateProject(p) {
+  try { const r = await api('/api/projects/update', { method: 'POST', body: { path: p.path }, timeout: 180000 }); projects = r.projects; renderProjects(); toast(r.message); }
+  catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+}
+async function cloneProject(r) {
+  if (!confirm('¿Clonar ' + r.nameWithOwner + ' en Documentos?')) return;
+  toast('Clonando ' + r.name + '…');
+  try {
+    const x = await api('/api/projects/clone', { method: 'POST', body: { repo: r.nameWithOwner }, timeout: 600000 });
+    projects = x.projects; renderProjects(); toast('Listo: ' + r.name + ' está en Documentos');
+    await load(); openNew(x.path);
+  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+}
+$('ptab-local').addEventListener('click', () => setTab('local'));
+$('ptab-github').addEventListener('click', () => setTab('github'));
+$('proj-refresh').addEventListener('click', () => loadProjects(true));
+if (key()) loadProjects(false);
+
 window.relevoReload = load; // la app Android lo llama al volver a primer plano
 
 load();

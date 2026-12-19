@@ -1,6 +1,18 @@
 # Cambios
 
-## 2.0.0 (sin publicar)
+## Sin publicar
+
+### Nuevo
+- **Proyectos.** Sección con dos pestañas: *En esta PC* (repos git de Documentos con su rama, cambios
+  sin guardar, commits sin subir y commits nuevos en GitHub) y *En GitHub* (tus repos, marcando los
+  que ya tienes). Botones para **Nuevo chat** en el proyecto, **Actualizar** (`git pull --ff-only`,
+  solo si es seguro) y **Clonar** en Documentos. Cualquier proyecto se puede **ocultar** y volver a
+  mostrar.
+- La comparación con GitHub (`git fetch`) corre en segundo plano y en paralelo; la lista responde al
+  instante y se actualiza sola al terminar.
+- «Nuevo chat» ahora acepta cualquier carpeta de Documentos, no solo las que ya tenían conversaciones.
+
+## 2.0.0
 
 ### Nuevo
 - **Todo el lado de la PC en Rust.** Un solo ejecutable con la bandeja nativa de Win32, el panel

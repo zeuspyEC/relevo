@@ -75,6 +75,15 @@
         <div id="queue"></div>
       </div>
 
+      <div id="projects-wrap">
+        <div class="label"><span>Proyectos</span><span class="rule"></span><span id="proj-count" class="count"></span><button id="proj-refresh" class="new-btn" aria-label="Consultar GitHub otra vez">Revisar GitHub</button></div>
+        <div class="ptabs" role="tablist">
+          <button id="ptab-local" class="on" role="tab" aria-selected="true">En esta PC</button>
+          <button id="ptab-github" role="tab" aria-selected="false">En GitHub</button>
+        </div>
+        <div id="projects"><div class="empty">Cargando proyectos…</div></div>
+      </div>
+
       <div class="label"><span>Conversaciones</span><span class="rule"></span><span id="count" class="count"></span><button id="new-chat" class="new-btn" aria-label="Nuevo chat">+ Nuevo</button></div>
       <div class="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>

@@ -49,6 +49,7 @@ funcione de verdad. **Relevo** cubre las dos cosas:
 | **Todas tus conversaciones** | Lista las conversaciones interactivas de `~/.claude/projects` con su título, carpeta y la cuenta que las creó. |
 | **Retomar con Remote Control** | Abre la conversación en una consola visible de la PC y obtiene el enlace de Remote Control. |
 | **Entre cuentas** | Si la conversación es de otra cuenta, confirma el aviso oficial de Claude Code «Copy to … and continue» (solo si lo autorizas). |
+| **Proyectos** | Tus repos git de Documentos y tus repos de GitHub, vinculados: rama, cambios sin guardar, commits sin subir o nuevos en GitHub. **Actualizar** trae lo nuevo solo si es seguro; **Clonar** descarga en Documentos un repo que aún no tienes; **Nuevo chat** abre Claude en ese proyecto. Puedes ocultar los que no quieras ver. |
 | **Nuevo chat** | Crea un chat desde el celular: carpeta (o una nueva con git), rama en un worktree aparte, cuenta, modelo y primer mensaje. |
 | **Piloto automático** | Lleva la sesión hasta el final sin ti: le pide continuar cuando se detiene, responde lo trivial y **se detiene a esperarte** cuando hay una decisión tuya. Si la cuenta llega al límite, espera su reinicio y retoma. |
 | **Cola de tareas** | Pon varias tareas en cola por cuenta: se ejecutan una tras otra, cada una en su propia rama, solo cuando hay margen de uso. |
@@ -245,6 +246,10 @@ La primera vez, Windows puede pedir permiso de firewall para que el celular lleg
 - La app no lee ni guarda credenciales de Claude. Usa el binario oficial de Claude Code y su inicio de
   sesión, sin modificarlos.
 - Registro de actividad en `%LOCALAPPDATA%\Relevo\bandeja.log`.
+- **Proyectos** usa `git` en solo lectura (`status`, `log`, `fetch`) y, para GitHub, tu sesión de
+  [GitHub CLI](https://cli.github.com) (`gh auth login`), que nunca sale de la PC. **Actualizar** es
+  `git pull --ff-only` y se niega si tienes cambios sin guardar o commits sin subir; **Clonar** solo
+  acepta repos de tu propia lista de GitHub.
 
 ## Lo que hace y lo que no
 
@@ -273,6 +278,7 @@ src/
 ├─ state.rs        Estado global, vigilancia cada 15 s, avisos de consumo
 ├─ launcher.rs     Abre y vigila la consola de Claude Code; worktrees de git
 ├─ pilot.rs        Piloto automático (y cuándo esperar tu decisión)
+├─ projects.rs     Proyectos: repos de Documentos, estado frente a GitHub, clonar y actualizar
 ├─ queue.rs        Cola de tareas por cuenta, con su ciclo de verificación
 ├─ verify.rs       Detecta y ejecuta las pruebas del proyecto; arma el informe
 ├─ pace.rs         Pronóstico del ritmo de consumo

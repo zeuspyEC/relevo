@@ -11,6 +11,7 @@ pub mod orca;
 pub mod pace;
 pub mod paths;
 pub mod pilot;
+pub mod projects;
 pub mod queue;
 pub mod server;
 pub mod settings;

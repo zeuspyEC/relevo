@@ -182,6 +182,10 @@ fn router() -> Router {
         .route("/api/launch/{id}/retry", post(api_retry))
         .route("/api/launch/{id}/pilot", post(api_pilot))
         .route("/api/launch/{id}/reply", post(api_reply))
+        .route("/api/projects", get(api_projects))
+        .route("/api/projects/clone", post(api_projects_clone))
+        .route("/api/projects/update", post(api_projects_update))
+        .route("/api/projects/hide", post(api_projects_hide))
         .route("/api/desk", get(desk_state))
         .route("/api/desk/qr", get(desk_qr))
         .route("/api/desk/{action}", post(desk_action))
@@ -303,12 +307,13 @@ fn allowed_folders() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let docs = paths::documents().to_string_lossy().into_owned();
     let cwds = chats::recent(200).into_iter().filter_map(|c| c.cwd);
-    for d in std::iter::once(docs).chain(cwds) {
+    // Documentos, las carpetas de tus conversaciones, tus proyectos git y el resto de carpetas de Documentos.
+    for d in std::iter::once(docs).chain(cwds).chain(crate::projects::local_paths()).chain(crate::projects::doc_folders()) {
         let d = d.trim_end_matches('\\').to_string();
         if Path::new(&d).is_dir() && !out.iter().any(|x| x.eq_ignore_ascii_case(&d)) {
             out.push(d);
         }
-        if out.len() >= 30 {
+        if out.len() >= 80 {
             break;
         }
     }
@@ -532,6 +537,50 @@ async fn api_retry(UrlPath(id): UrlPath<String>) -> Response {
         }
     })
     .await
+}
+
+/// Proyectos de Documentos y tus repos de GitHub (`?refresh=1` vuelve a consultar GitHub).
+async fn api_projects(req: Request) -> Response {
+    let force = req.uri().query().map(|q| q.contains("refresh=1")).unwrap_or(false);
+    if demo::on() {
+        return Json(json!({ "local": [], "github": [], "githubError": null })).into_response();
+    }
+    Json(blocking(move || crate::projects::list(force)).await).into_response()
+}
+
+/// Clona en Documentos un repo de tu lista de GitHub.
+async fn api_projects_clone(bytes: Bytes) -> Response {
+    if demo::on() {
+        return err(StatusCode::FORBIDDEN, "Modo demo: no se clona nada.");
+    }
+    let Some(repo) = s_of(&body(&bytes), "repo") else { return err(StatusCode::BAD_REQUEST, "Falta el repositorio.") };
+    match blocking(move || crate::projects::clone(&repo)).await {
+        Ok(path) => Json(json!({ "ok": true, "path": path, "projects": crate::projects::list(false) })).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, e),
+    }
+}
+
+/// Oculta (`hide: true`) o vuelve a mostrar un proyecto por su nombre.
+async fn api_projects_hide(bytes: Bytes) -> Response {
+    let v = body(&bytes);
+    let Some(name) = s_of(&v, "name") else { return err(StatusCode::BAD_REQUEST, "Falta el proyecto.") };
+    let hide = b_of(&v, "hide");
+    match blocking(move || crate::projects::set_hidden(&name, hide).map(|_| crate::projects::list(false))).await {
+        Ok(projects) => Json(json!({ "ok": true, "projects": projects })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// Actualiza un proyecto con lo último de GitHub, solo si es seguro (ver projects::update).
+async fn api_projects_update(bytes: Bytes) -> Response {
+    if demo::on() {
+        return err(StatusCode::FORBIDDEN, "Modo demo: no se actualiza nada.");
+    }
+    let Some(path) = s_of(&body(&bytes), "path") else { return err(StatusCode::BAD_REQUEST, "Falta el proyecto.") };
+    match blocking(move || crate::projects::update(&path).map(|m| (m, crate::projects::list(false)))).await {
+        Ok((msg, projects)) => Json(json!({ "ok": true, "message": msg, "projects": projects })).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, e),
+    }
 }
 
 /// Contestarle a Claude desde Relevo: una opción del menú en pantalla o un mensaje.

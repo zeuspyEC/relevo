@@ -55,6 +55,8 @@ pub struct Launch {
     pub model: Option<String>,
     pub branch: Option<String>,
     pub st: Mutex<LaunchState>,
+    /// Mientras se conserva, Windows no da su número de proceso a otro programa.
+    proc: Arc<ConsoleProcess>,
 }
 
 impl Launch {
@@ -163,7 +165,7 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
     let cmdline = format!("cmd.exe /k title Claude - {} & claude {}", safe_label(&spec.account), spec.args);
     // Cada cuenta usa su carpeta de configuración; la del sistema, la predeterminada (~/.claude).
     let cfg = if spec.account.is_system { None } else { Some(spec.account.config_dir.as_str()) };
-    let proc = console::spawn_visible(&cmdline, &spec.dir, &[("CLAUDE_CONFIG_DIR", cfg)])?;
+    let proc = Arc::new(console::spawn_visible(&cmdline, &spec.dir, &[("CLAUDE_CONFIG_DIR", cfg)])?);
     let l = Arc::new(Launch {
         id: util::random_hex(6),
         session_id: spec.session_id,
@@ -195,6 +197,7 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
             question: None,
             suggestions: Vec::new(),
         }),
+        proc: proc.clone(),
     });
     ALL.lock().insert(l.id.clone(), l.clone());
     paths::log(format!(
@@ -339,7 +342,13 @@ pub fn start_new(
 pub fn retry(old: &Launch, account: &Account, cwd: Option<&str>) -> Result<Arc<Launch>, String> {
     let s = old.st.lock().clone();
     let auto = s.autopilot || s.pilot != "off";
-    if old.is_new {
+    // El intento fallido deja su consola detenida en la pregunta, con Claude Code ocupando memoria. Se cierra solo si
+    // sigue ahí: si alguien la contestó en la PC, no se toca.
+    if s.link.is_none() && s.status != "starting" && !old.proc.exited() && console::read_tail(s.pid, 70).is_some_and(|t| stuck_in_menu(&t)) {
+        paths::log(format!("lanzamiento {}: se cierra su consola para reintentar", old.id));
+        console::close(s.pid);
+    }
+    let new = if old.is_new {
         start_new(
             account,
             old.cwd.as_deref().or(cwd).unwrap_or_default(),
@@ -350,17 +359,21 @@ pub fn retry(old: &Launch, account: &Account, cwd: Option<&str>) -> Result<Arc<L
         )
     } else {
         start(account, &old.session_id, cwd.or(old.cwd.as_deref()), &old.title, old.allow_copy, old.allow_trust, auto)
+    }?;
+    // El nuevo ocupa su lugar en la lista.
+    if s.link.is_none() {
+        ALL.lock().remove(&old.id);
     }
+    Ok(new)
 }
 
 // ───────────── Vigilancia de la consola ─────────────
 
 pub static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https://claude\.ai/code/session_[A-Za-z0-9_-]+").unwrap());
-static COPY_SELECTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[>❯›]\s*Copy to .+ and continue").unwrap());
+static COPY_OPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^Copy to \S+").unwrap());
 static UI_READY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Claude Code v\d|mode on|for shortcuts|/rc active").unwrap());
 /// Aviso de confianza de Claude Code (según la versión dice «folder» o «repository»).
 pub static TRUST_PROMPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Yes, I trust this (folder|repository|directory|project)").unwrap());
-static TRUST_NO_SELECTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[>❯›]\s*No, exit").unwrap());
 pub static SELECTED_OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*[>❯›]\s*(?:\d+\.\s*)?(?P<opt>\S.*)$").unwrap());
 pub static MENU_HINT: LazyLock<Regex> =
@@ -397,6 +410,29 @@ pub fn menu(screen: &str) -> Option<(Vec<String>, usize)> {
     (block.len() >= 2).then(|| (block.into_iter().map(|b| b.2).collect(), selected))
 }
 
+/// Tecla que acerca el menú activo a la opción `target`: moverse hasta ella o, si ya está marcada, confirmarla.
+/// No supone cuál viene marcada: Claude Code lo ha cambiado entre versiones. `None` si ese menú no está al pie
+/// de la pantalla (el mismo texto puede aparecer más arriba, dentro de la conversación).
+pub fn key_towards(screen: &str, target: &Regex) -> Option<Key> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|x| !x.is_empty() && !is_rule(x)).collect();
+    let foot = &lines[lines.len().saturating_sub(9)..];
+    let marker = |x: &str| x.starts_with(['>', '❯', '›']);
+    let option = |x: &str| target.is_match(x.trim_start_matches(['>', '❯', '›', ' ']));
+    let selected = foot.iter().rposition(|x| marker(x))?;
+    let wanted = foot.iter().rposition(|x| option(x))?;
+    Some(match wanted.cmp(&selected) {
+        std::cmp::Ordering::Greater => Key::Down,
+        std::cmp::Ordering::Less => Key::Up,
+        std::cmp::Ordering::Equal => Key::Enter,
+    })
+}
+
+/// La consola sigue detenida en una pregunta de Claude Code.
+fn stuck_in_menu(screen: &str) -> bool {
+    let foot: Vec<&str> = screen.lines().map(str::trim).filter(|x| !x.is_empty() && !is_rule(x)).collect();
+    foot[foot.len().saturating_sub(2)..].iter().any(|x| MENU_HINT.is_match(x))
+}
+
 pub fn question_above(screen: &str, index: usize) -> Option<String> {
     let before: Vec<&str> = screen[..index].lines().map(str::trim).filter(|x| x.chars().count() > 3 && !is_rule(x)).collect();
     before.iter().rev().find(|x| x.ends_with('?') || x.ends_with(':')).or(before.last()).map(|x| x.to_string())
@@ -425,8 +461,9 @@ fn watch(l: &Launch, p: &ConsoleProcess) {
     let started = Instant::now();
     let mut last_change = Instant::now();
     let mut last_screen: Option<String> = None;
-    let (mut copy_answered, mut trust_answered, mut asked_link, mut asked_again, mut saw_claude) = (false, false, false, false, false);
-    let (mut trust_at, mut trust_tries) = (Instant::now(), 0u32);
+    let (mut asked_link, mut asked_again, mut saw_claude) = (false, false, false);
+    // Teclas enviadas a los avisos conocidos y cuándo fue la última.
+    let (mut key_at, mut keys_sent) = (None::<Instant>, 0u32);
     let mut answered: HashSet<String> = HashSet::new();
     let mut quiet_since: Option<Instant> = None;
 
@@ -471,31 +508,34 @@ fn watch(l: &Launch, p: &ConsoleProcess) {
         }
 
         let mut dialog = false;
-        if text.contains("This session belongs to another account") {
+        // Una tecla por vuelta, mirando la pantalla entre una y otra. Si confirmar no surte efecto, se repite a los 5 s.
+        let mut press = |key: Key| {
+            let wait = Duration::from_secs(if key == Key::Enter { 5 } else { 1 });
+            let confirmed = key == Key::Enter;
+            if keys_sent < 20 && key_at.is_none_or(|t| t.elapsed() >= wait) {
+                keys_sent += 1;
+                // Tras moverse, la confirmación no espera: solo se espera entre dos confirmaciones.
+                key_at = confirmed.then(Instant::now);
+                console::send_keys(p.pid, &[key]);
+            }
+        };
+        if let Some(key) = key_towards(&text, &COPY_OPTION).filter(|_| text.contains("This session belongs to another account")) {
             dialog = true;
-            if l.allow_copy && !copy_answered && COPY_SELECTED.is_match(&text) {
-                copy_answered = true;
+            if l.allow_copy {
                 l.set(
                     Some("copying"),
                     Some(Some(format!("Copiando la conversación a {}… (las grandes tardan unos minutos)", l.account_label))),
                 );
-                console::send_keys(p.pid, &[Key::Enter]);
-            } else if !l.allow_copy {
+                press(key);
+            } else {
                 l.set(Some("copy-needed"), Some(Some("La sesión es de otra cuenta: Claude pide confirmar la copia en la PC.".into())));
             }
-        } else if TRUST_PROMPT.is_match(&text) {
+        } else if let Some(key) = key_towards(&text, &TRUST_PROMPT) {
             dialog = true;
-            // Si a los 5 s sigue la misma pantalla con «No» marcado, las teclas no llegaron: se reintenta.
-            if trust_answered && trust_at.elapsed() > Duration::from_secs(5) && trust_tries < 4 {
-                trust_answered = false;
-            }
-            if l.allow_trust && !trust_answered && TRUST_NO_SELECTED.is_match(&text) {
-                trust_answered = true;
-                trust_at = Instant::now();
-                trust_tries += 1;
+            if l.allow_trust {
                 l.set(None, Some(Some("Confirmando la carpeta del proyecto…".into())));
-                console::send_keys(p.pid, &[Key::Down, Key::Enter]);
-            } else if !l.allow_trust {
+                press(key);
+            } else {
                 l.set(Some("trust-needed"), Some(Some("Claude pide confiar en la carpeta en la PC.".into())));
             }
         } else if MENU_HINT.is_match(&text) {
@@ -633,10 +673,65 @@ mod tests {
         let new = " Trust this repository?\n\n ❯ No, exit\n   Yes, I trust this repository\n\n enter to confirm · esc to cancel";
         let old = " ❯ No, exit\n   Yes, I trust this folder";
         for t in [new, old] {
-            assert!(super::TRUST_PROMPT.is_match(t));
-            assert!(super::TRUST_NO_SELECTED.is_match(t));
+            assert_eq!(key_towards(t, &TRUST_PROMPT), Some(Key::Down));
         }
-        assert!(!super::TRUST_PROMPT.is_match("● Listo, npm test pasa."));
+        let marked = "   No, exit\n ❯ Yes, I trust this folder\n\n enter to confirm · esc to cancel";
+        assert_eq!(key_towards(marked, &TRUST_PROMPT), Some(Key::Enter));
+        assert_eq!(key_towards("● Listo, npm test pasa.", &TRUST_PROMPT), None);
+    }
+
+    /// Menú de «otra cuenta» con la opción `sel` marcada, en el orden que usa cada versión de Claude Code.
+    fn account_menu(options: &[&str], sel: usize) -> String {
+        let opts: String = options.iter().enumerate().map(|(i, o)| format!("  {} {o}\n", if i == sel { '❯' } else { ' ' })).collect();
+        format!("  charla anterior\n▔▔▔▔\n  This session belongs to another account\n\n  Started as    another account\n  Logged in as  ana@ejemplo.com\n\n{opts}\n  enter to confirm · esc to exit\n")
+    }
+
+    #[test]
+    fn copy_is_reached_wherever_the_menu_starts() {
+        let new = ["Exit Claude Code", "Change login", "Copy to ana@ejemplo.com and continue"];
+        let old = ["Copy to ana@ejemplo.com and continue", "Change login", "Exit Claude Code"];
+        for options in [new, old] {
+            let copy = options.iter().position(|o| o.starts_with("Copy")).unwrap();
+            for start in 0..3 {
+                let mut sel = start;
+                for _ in 0..3 {
+                    match key_towards(&account_menu(&options, sel), &COPY_OPTION).unwrap() {
+                        Key::Down => sel += 1,
+                        Key::Up => sel -= 1,
+                        Key::Enter => break,
+                    }
+                }
+                assert_eq!(sel, copy, "desde {start}");
+                assert_eq!(key_towards(&account_menu(&options, sel), &COPY_OPTION), Some(Key::Enter));
+            }
+        }
+        assert!(stuck_in_menu(&account_menu(&new, 0)));
+    }
+
+    /// A mano, sobre una consola de verdad detenida en el aviso: llega hasta copiar y no confirma.
+    /// `RELEVO_PID=<pid> cargo test real_menu -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_menu() {
+        let pid: u32 = std::env::var("RELEVO_PID").unwrap().parse().unwrap();
+        for _ in 0..6 {
+            let key = key_towards(&console::read_tail(pid, 70).unwrap(), &COPY_OPTION).expect("no está el aviso");
+            println!("{key:?}");
+            if key == Key::Enter {
+                return;
+            }
+            console::send_keys(pid, &[key]);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        panic!("no llegó");
+    }
+
+    #[test]
+    fn the_same_text_inside_the_chat_is_not_a_menu() {
+        // Una conversación que habla de este aviso, con la interfaz normal al pie.
+        let chat = format!("{}● Ya lo corregí.\n  Falta probarlo.\n  Uno\n  Dos\n  Tres\n  Cuatro\n────\n❯ \n────\n  ? for shortcuts\n", account_menu(&["Exit Claude Code", "Copy to ana@ejemplo.com and continue"], 0));
+        assert_eq!(key_towards(&chat, &COPY_OPTION), None);
+        assert!(!stuck_in_menu(&chat));
     }
 
     use super::*;

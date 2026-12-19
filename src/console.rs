@@ -9,12 +9,12 @@ use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows::Win32::System::Console::{
-    AttachConsole, FreeConsole, GetConsoleScreenBufferInfo, ReadConsoleOutputCharacterW, SetConsoleCtrlHandler,
+    AttachConsole, FreeConsole, GetConsoleProcessList, GetConsoleScreenBufferInfo, ReadConsoleOutputCharacterW, SetConsoleCtrlHandler,
     WriteConsoleInputW, CONSOLE_SCREEN_BUFFER_INFO, COORD, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, OpenProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    CreateProcessW, GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 
 const GENERIC_READ: u32 = 0x8000_0000;
@@ -87,7 +87,7 @@ pub fn read_tail(pid: u32, lines: i32) -> Option<String> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key { Enter, Down, Up }
 
 fn key_pair(vk: u16, ch: u16) -> [INPUT_RECORD; 2] {
@@ -136,9 +136,31 @@ pub fn send_text(pid: u32, text: &str) -> bool {
     write(pid, &recs, 64, 10)
 }
 
+/// Cierra los procesos de esa consola y ninguno más: la lista la da Windows, no se deduce de quién abrió a quién.
+pub fn close(pid: u32) -> bool {
+    let Some(pids) = with_console(pid, || unsafe {
+        let mut list = vec![0u32; 64];
+        let n = GetConsoleProcessList(&mut list) as usize;
+        (n > 0 && n <= list.len()).then(|| list[..n].to_vec())
+    }) else {
+        return false;
+    };
+    for p in pids.into_iter().filter(|p| *p != std::process::id()) {
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, p) {
+                let _ = TerminateProcess(h, 1);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    true
+}
+
 /// Proceso lanzado en su propia consola visible.
+#[derive(Debug)]
 pub struct ConsoleProcess { pub pid: u32, handle: HANDLE }
 unsafe impl Send for ConsoleProcess {}
+unsafe impl Sync for ConsoleProcess {}
 
 impl ConsoleProcess {
     pub fn exited(&self) -> bool { unsafe { WaitForSingleObject(self.handle, 0) != WAIT_TIMEOUT } }
@@ -191,4 +213,22 @@ pub fn spawn_visible(cmdline: &str, cwd: &str, env: &[EnvChange]) -> Result<Cons
         let _ = CloseHandle(pi.hThread);
     }
     Ok(ConsoleProcess { pid: pi.dwProcessId, handle: pi.hProcess })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_ends_that_console_and_its_children() {
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let one = spawn_visible("cmd.exe /k cmd /k title Prueba de Relevo", &dir, &[]).unwrap();
+        let other = spawn_visible("cmd.exe /k title Prueba de Relevo, la otra", &dir, &[]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(close(one.pid));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(one.exited());
+        assert!(!other.exited(), "no toca otras consolas");
+        assert!(close(other.pid));
+    }
 }

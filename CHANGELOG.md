@@ -1,6 +1,15 @@
 # Cambios
 
-## Sin publicar
+## 2.1.0
+
+### Corregido
+- **Retomar con otra cuenta se quedaba en «Abrir»** y terminaba en «No apareció el enlace de Remote Control». Claude Code
+  cambió la opción que viene marcada en el aviso «This session belongs to another account»: antes era copiar y ahora es
+  salir. Relevo ya no supone cuál viene marcada: se mueve hasta la opción correcta mirando la pantalla y solo entonces
+  confirma. Lo mismo con el aviso de confianza de la carpeta.
+- **Reintentar** cierra la consola que quedó detenida en la pregunta, que seguía ocupando memoria, y ocupa su lugar en la
+  lista en vez de añadir otra tarjeta.
+- Una conversación que menciona esos avisos en su texto ya no se confunde con el aviso.
 
 ### Nuevo
 - **Proyectos.** Sección con dos pestañas: *En esta PC* (repos git de Documentos con su rama, cambios

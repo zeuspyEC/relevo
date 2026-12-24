@@ -110,7 +110,6 @@ enlace para seguir en la app de Claude.
 
 Relevo abre Claude Code con Remote Control, escribe tu mensaje y te da el enlace para seguir en la app de Claude.
 
-
 ## Piloto automático
 
 Al retomar una conversación desde el celular, activa **Piloto automático**. Relevo abre Claude Code con
@@ -124,13 +123,13 @@ el modo de permisos oficial `--permission-mode auto` y vigila la consola:
 | Claude pregunta si sigue con lo pedido, sin nada delicado | Le responde que sí. |
 | **Una decisión tuya**: un menú de opciones, o una pregunta técnica, de costos, de borrar, publicar, producción, credenciales… | **No responde nada.** Marca la sesión «Espera tu decisión», te avisa y sigue cuando contestas. |
 | Un permiso que el modo auto considera delicado | **No lo aprueba.** Te muestra las opciones para que decidas tú. |
+| La cuenta llegó al límite | Espera a que **esa misma cuenta** se reinicie y retoma. |
+| Claude responde `[[FIN]]` | Da el trabajo por terminado y te avisa. |
 
 **Contesta desde Relevo.** La tarjeta muestra la pregunta de Claude con sus opciones como botones (o un
 campo para escribir, con «Sí, adelante» y «No, déjalo así» a mano). Tu respuesta se escribe en la sesión
 de la PC, sin abrir la app de Claude. Antes de enviarla, Relevo vuelve a leer la pantalla: si el menú
 cambió, no elige nada y te pide actualizar.
-| La cuenta llegó al límite | Espera a que **esa misma cuenta** se reinicie y retoma. |
-| Claude responde `[[FIN]]` | Da el trabajo por terminado y te avisa. |
 
 Ante la duda, el piloto trata la pregunta como una decisión tuya. Solo actúa en las sesiones que Relevo
 abrió con el piloto activado: no lee ni escribe en otras consolas o conversaciones.
@@ -198,6 +197,11 @@ si una tarea ya pasó las pruebas no se gasta nada más en ella. **Verificar de 
 - [Tailscale](https://tailscale.com) en la PC y en el celular, con la misma cuenta, para usarlo fuera de casa.
 
 ## Instalación
+
+**Sin compilar:** baja `Relevo-<versión>-windows-x64.zip` de la [última versión](https://github.com/zeuspyEC/relevo/releases/latest),
+descomprímelo y abre `Relevo.exe`. La app Android está en la misma página (`.apk`), con `SHA256SUMS.txt` para comprobar las descargas.
+
+**Desde el código:**
 
 ```powershell
 git clone https://github.com/zeuspyEC/relevo.git
@@ -291,6 +295,11 @@ src/
 web/               Interfaz (HTML/CSS/JS sin dependencias), incluida en el ejecutable
 android/           App Android (escáner QR + WebView)
 ```
+
+## Licencia
+
+[MIT](LICENSE) © zeuspyEC. Las fuentes de `web/fonts` (JetBrains Mono y Space Grotesk) son de sus autores, con licencia OFL; las
+bibliotecas de Rust y Android conservan las suyas.
 
 ---
 

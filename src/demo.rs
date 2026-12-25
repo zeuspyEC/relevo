@@ -23,6 +23,10 @@ pub fn chats() -> Vec<ChatInfo> {
         title: title.into(),
         owner_org: org(o),
         last_activity: now - ago,
+        last_prompt: Some("Continúa con lo que falta y corre las pruebas".into()),
+        file: format!(r"C:\Users\demo\.claude\projects\demo\00000000-demo-{id}.jsonl").into(),
+        size: 2_400_000,
+        open: ago < Duration::minutes(1),
     };
     vec![
         c("0001", r"C:\proyectos\tienda-web", "Agrega el carrito de compras con pago en Stripe", 1, Duration::seconds(40)),

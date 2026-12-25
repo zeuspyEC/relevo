@@ -237,6 +237,23 @@ fn home_dir() -> String {
     paths::home().to_string_lossy().into_owned()
 }
 
+/// Abre la conversación en una terminal normal de la PC, como `claude --resume <id>`: sin Remote Control y sin que
+/// Relevo la vigile ni conteste nada.
+pub fn open_terminal(account: &Account, session_id: &str, cwd: Option<&str>) -> Result<(), String> {
+    if demo::on() {
+        return Err("Modo demo: las conversaciones son de ejemplo y no se pueden abrir.".into());
+    }
+    if !SAFE_ID.is_match(session_id) {
+        return Err("ID de sesión no válido.".into());
+    }
+    let dir = cwd.filter(|d| Path::new(d).is_dir()).map(str::to_string).unwrap_or_else(home_dir);
+    let cmdline = format!("cmd.exe /k title Claude - {} & claude --resume {session_id}", safe_label(account));
+    let cfg = if account.is_system { None } else { Some(account.config_dir.as_str()) };
+    let proc = console::spawn_visible(&cmdline, &dir, &[("CLAUDE_CONFIG_DIR", cfg)])?;
+    paths::log(format!("terminal: {session_id} con {} en {dir} pid={}", account.id, proc.pid));
+    Ok(())
+}
+
 /// Retoma `session_id` con la cuenta indicada.
 pub fn start(
     account: &Account,

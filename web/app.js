@@ -309,8 +309,13 @@ async function queueDo(t, action) {
 
 function renderChats() {
   const q = $('search').value.trim().toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
   const list = $('chats'); list.replaceChildren();
-  const all = state.chats.filter(c => !q || c.title.toLowerCase().includes(q) || (c.folder || '').toLowerCase().includes(q));
+  const all = state.chats.filter(c => {
+    // Todas las palabras, en cualquier dato: título, último mensaje, ruta de la carpeta, archivo o ID.
+    const text = [c.title, c.lastPrompt, c.folder, c.cwd, c.file, c.sessionId].join(' ').toLowerCase();
+    return words.every(w => text.includes(w));
+  });
   $('count').textContent = all.length ? String(all.length).padStart(2, '0') : '';
   if (all.length === 0) { list.append(h('div', { class: 'empty' }, q ? 'Sin resultados para «' + q + '».' : 'Aún no hay conversaciones de Claude Code en esta PC.')); return; }
   for (const c of all.slice(0, shown)) {
@@ -319,8 +324,9 @@ function renderChats() {
       h('span', { class: 'rail', style: 'background:' + accent(c.ownerId) + ';box-shadow:0 0 8px ' + accent(c.ownerId) + '88' }),
       h('span', { class: 'body' },
         h('span', { class: 't' }, c.title),
+        c.lastPrompt && c.lastPrompt !== c.title ? h('span', { class: 'last' }, c.lastPrompt) : null,
         h('span', { class: 'm' },
-          c.activeNow ? h('span', { class: 'live' }, 'activa') : null,
+          c.activeNow ? h('span', { class: 'live' }, c.open ? 'abierta' : 'activa') : null,
           h('span', { class: 'folder' }, c.folder),
           h('span', {}, '· ' + (owner ? short(owner.label) : 'otra cuenta')),
           c.activeNow ? null : h('span', {}, '· ' + ago(c.lastActivity)))),
@@ -400,10 +406,10 @@ function openExternal(e, url) {
   else if (deskBridge) { e.preventDefault(); deskBridge.postMessage('open:' + url); }
 }
 
-async function copy(text) {
-  if (native && native.copy) { native.copy(text); toast('Enlace copiado'); return; }
-  try { await navigator.clipboard.writeText(text); toast('Enlace copiado'); }
-  catch { prompt('Copia el enlace:', text); }
+async function copy(text, done = 'Enlace copiado') {
+  if (native && native.copy) { native.copy(text); toast(done); return; }
+  try { await navigator.clipboard.writeText(text); toast(done); }
+  catch { prompt('Copia el texto:', text); }
 }
 
 // ── Hoja para retomar una conversación
@@ -417,8 +423,23 @@ function openSheet(chat) {
 
   $('sheet-title').textContent = chat.title;
   $('sheet-sub').textContent = chat.folder + ' · ' + (owner ? 'de ' + short(owner.label) : 'cuenta desconocida') + ' · ' + ago(chat.lastActivity);
+  renderWhere(chat);
   renderSheetAccounts();
   $('sheet').hidden = false;
+}
+
+// Dónde está guardada y cómo abrirla a mano
+function renderWhere(chat) {
+  const size = chat.size >= 1048576 ? Math.round(chat.size / 1048576) + ' MB' : Math.max(1, Math.round(chat.size / 1024)) + ' KB';
+  const item = (k, v) => h('div', { class: 'where-item' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v));
+  const cmd = 'claude --resume ' + chat.sessionId;
+  $('sheet-where').open = false;
+  $('where-body').replaceChildren(
+    chat.lastPrompt ? item('Último mensaje', chat.lastPrompt) : '',
+    item('Carpeta', chat.cwd || 'sin carpeta'),
+    item('ID', chat.sessionId),
+    item('Archivo · ' + size, chat.file),
+    h('button', { class: 'btn-sm', onclick: () => copy(cmd, 'Comando copiado') }, 'Copiar «claude --resume»'));
 }
 
 function renderSheetAccounts() {
@@ -442,31 +463,33 @@ function renderSheetAccounts() {
   $('sheet-copy').hidden = !needsCopy;
   const warn = $('sheet-warn');
   warn.hidden = !current.activeNow;
-  warn.textContent = current.activeNow ? 'Tuvo actividad hace menos de 2 minutos: puede que siga abierta en otra ventana de la PC.' : '';
+  warn.textContent = current.open ? 'Está abierta ahora en otra ventana de la PC. Ciérrala allí antes de seguir aquí: dos ventanas a la vez mezclan la conversación.' : current.activeNow ? 'Tuvo actividad hace menos de 2 minutos: puede que siga abierta en otra ventana de la PC.' : '';
 }
 
 function closeSheet() { $('sheet').hidden = true; current = null; }
 
-async function startRemote() {
+// terminal = true: solo una ventana en la PC, como `claude --resume`; si no, con Remote Control para el celular.
+async function startRemote(terminal) {
   if (!current || !chosenAccount) return;
   // Relevo no se mete en una conversación que alguien puede estar usando, salvo que lo confirmes.
-  const force = current.activeNow && confirm('Esta conversación tuvo actividad hace menos de 2 minutos: puede que alguien la esté usando en otra ventana. ¿Abrirla igual?');
+  const force = current.activeNow && confirm(current.open ? 'Esta conversación está abierta en otra ventana de la PC. ¿Abrirla igual?' : 'Esta conversación tuvo actividad hace menos de 2 minutos: puede que alguien la esté usando en otra ventana. ¿Abrirla igual?');
   if (current.activeNow && !force) return;
-  const btn = $('sheet-go'); btn.disabled = true;
+  const btns = [$('sheet-go'), $('sheet-term')]; btns.forEach(b => { b.disabled = true; });
   try {
     const needsCopy = current.ownerId !== chosenAccount.id;
     const l = await api('/api/resume', {
       method: 'POST',
-      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked, autopilot: $('autopilot').checked, force },
+      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked, autopilot: $('autopilot').checked, force, terminal },
     });
     closeSheet();
+    if (terminal) { toast('Abierta en una terminal de la PC'); return; }
     toast('Abriendo en la PC…');
     state.launches.unshift(l);
     render();
     poll(l.id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
-  finally { btn.disabled = false; }
+  finally { btns.forEach(b => { b.disabled = false; }); }
 }
 
 function poll(id) {
@@ -707,7 +730,8 @@ $('new-sheet').addEventListener('click', (e) => { if (e.target === $('new-sheet'
 $('refresh').addEventListener('click', load);
 $('search').addEventListener('input', () => { shown = PAGE; if (state) renderChats(); });
 $('sheet-cancel').addEventListener('click', closeSheet);
-$('sheet-go').addEventListener('click', startRemote);
+$('sheet-go').addEventListener('click', () => startRemote(false));
+$('sheet-term').addEventListener('click', () => startRemote(true));
 $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;

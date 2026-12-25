@@ -87,7 +87,7 @@
       <div class="label"><span>Conversaciones</span><span class="rule"></span><span id="count" class="count"></span><button id="new-chat" class="new-btn" aria-label="Nuevo chat">+ Nuevo</button></div>
       <div class="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="search" type="search" placeholder="Buscar por título o carpeta" aria-label="Buscar conversaciones">
+        <input id="search" type="search" placeholder="Buscar por título, mensaje, carpeta o ID" aria-label="Buscar conversaciones">
       </div>
       <div id="chats"></div>
 
@@ -104,6 +104,7 @@
       <p class="eyebrow">Retomar en la PC</p>
       <h2 id="sheet-title"></h2>
       <p id="sheet-sub" class="muted"></p>
+      <details id="sheet-where" class="where"><summary>Dónde está guardada</summary><div id="where-body"></div></details>
       <div class="label"><span>Continuar con</span><span class="rule"></span></div>
       <div id="sheet-accounts"></div>
       <div id="sheet-copy" class="note" hidden>
@@ -122,6 +123,7 @@
         <button id="sheet-cancel" class="ghost">Cancelar</button>
         <button id="sheet-go" class="primary">Iniciar en la PC</button>
       </div>
+      <button id="sheet-term" class="ghost wide">Abrir solo en la PC, sin celular</button>
     </div>
   </div>
 

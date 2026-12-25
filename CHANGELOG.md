@@ -1,5 +1,24 @@
 # Cambios
 
+## 2.2.0
+
+### Nuevo
+- **Las conversaciones se llaman igual que en Orca y en `claude --resume`** (antes salía el primer mensaje) y muestran
+  debajo tu último mensaje.
+- **Todos los perfiles.** Se leen `~/.claude`, las carpetas `~/.claude-*` y los perfiles de Orca, enlazados o no. Si una
+  conversación vive solo en otro perfil, se copia al de la cuenta elegida; el original no se toca y nunca se pisa una
+  versión con mensajes propios.
+- **Abrir solo en la PC**: una terminal normal con `claude --resume`, sin Remote Control ni piloto.
+- **Dónde está guardada**: carpeta, ID, archivo, tamaño y botón para copiar el comando.
+- El buscador acepta varias palabras y busca también en el último mensaje, la ruta y el ID.
+- Marca **abierta** la conversación que tiene un Claude Code en marcha, aunque lleve rato sin actividad, y avisa antes
+  de abrirla dos veces.
+
+### Corregido
+- Los resúmenes automáticos acumulados podían dejar fuera de la lista las conversaciones antiguas.
+- Faltaban conversaciones sin un primer mensaje reconocible (por ejemplo, las ramificadas) y las empezadas por un script
+  y seguidas a mano.
+
 ## 2.1.0
 
 ### Corregido

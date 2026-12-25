@@ -46,7 +46,7 @@ funcione de verdad. **Relevo** cubre las dos cosas:
 | **Consumo en vivo** | Uso de 5 horas y semanal de cada cuenta, con hora de reinicio. Ícono de bandeja con anillo de progreso. |
 | **Avisos** | Notificación al llegar a un umbral (85 % por defecto) y al alcanzar el límite. |
 | **Varias cuentas** | Lee las cuentas de [Orca](https://github.com/stablyai/orca) y cambia la cuenta en uso con un clic, desde la PC o el celular. |
-| **Todas tus conversaciones** | Lista las conversaciones interactivas de `~/.claude/projects` con su título, carpeta y la cuenta que las creó. |
+| **Todas tus conversaciones** | Lista las conversaciones interactivas de `~/.claude` y de los perfiles de Orca con el mismo nombre que `claude --resume`, tu último mensaje, la carpeta y la cuenta que las creó. Búscalas por cualquier dato o ábrelas en una terminal normal de la PC. |
 | **Retomar con Remote Control** | Abre la conversación en una consola visible de la PC y obtiene el enlace de Remote Control. |
 | **Entre cuentas** | Si la conversación es de otra cuenta, confirma el aviso oficial de Claude Code «Copy to … and continue» (solo si lo autorizas). |
 | **Proyectos** | Tus repos git de Documentos y tus repos de GitHub, vinculados: rama, cambios sin guardar, commits sin subir o nuevos en GitHub. **Actualizar** trae lo nuevo solo si es seguro; **Clonar** descarga en Documentos un repo que aún no tienes; **Nuevo chat** abre Claude en ese proyecto. Puedes ocultar los que no quieras ver. |

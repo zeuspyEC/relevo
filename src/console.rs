@@ -13,7 +13,7 @@ use windows::Win32::System::Console::{
     WriteConsoleInputW, CONSOLE_SCREEN_BUFFER_INFO, COORD, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT,
+    CreateProcessW, GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 
@@ -37,6 +37,18 @@ pub fn alive(pid: u32) -> bool {
         let ok = GetExitCodeProcess(h, &mut code).is_ok();
         let _ = CloseHandle(h);
         ok && code == STILL_ACTIVE
+    }
+}
+
+/// Hora de inicio del proceso (FILETIME), o `None` si ya no vive. Distingue un pid reutilizado.
+pub fn started_at(pid: u32) -> Option<u64> {
+    if !alive(pid) { return None; }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut start, mut a, mut b, mut c) = Default::default();
+        let ok = GetProcessTimes(h, &mut start, &mut a, &mut b, &mut c).is_ok();
+        let _ = CloseHandle(h);
+        ok.then(|| (start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64)
     }
 }
 

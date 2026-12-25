@@ -347,13 +347,14 @@ async fn api_state(ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
                 })
             })
             .collect();
-        let chats: Vec<Value> = chats::recent(120)
+        let chats: Vec<Value> = chats::recent(500)
             .into_iter()
             .map(|c| {
                 let owner = snap.accounts.iter().find(|x| x.org_uuid.is_some() && x.org_uuid == c.owner_org).map(|x| x.id.clone());
                 json!({
                     "sessionId": c.session_id, "title": c.title, "folder": c.folder(), "ownerId": owner,
-                    "lastActivity": c.last_activity.timestamp_millis(), "activeNow": c.active_now(),
+                    "lastActivity": c.last_activity.timestamp_millis(), "activeNow": c.active_now(), "open": c.open,
+                    "lastPrompt": c.last_prompt, "cwd": c.cwd, "file": c.file.to_string_lossy(), "size": c.size,
                 })
             })
             .collect();
@@ -391,6 +392,7 @@ async fn api_resume(bytes: Bytes) -> Response {
     let Some(acct) = acct else { return err(StatusCode::BAD_REQUEST, "Cuenta desconocida.") };
     let Some(sid) = s_of(&v, "sessionId") else { return err(StatusCode::NOT_FOUND, "No encontré esa conversación en la PC.") };
     let (copy, trust, auto, force) = (b_of(&v, "allowCopy"), b_of(&v, "allowTrust"), b_of(&v, "autopilot"), b_of(&v, "force"));
+    let terminal = b_of(&v, "terminal");
     blocking(move || {
         // La carpeta y el título salen del disco, nunca del cliente.
         let Some(chat) = chats::find(&sid) else { return err(StatusCode::NOT_FOUND, "No encontré esa conversación en la PC.") };
@@ -400,7 +402,18 @@ async fn api_resume(bytes: Bytes) -> Response {
             return err(StatusCode::CONFLICT, format!("Esa conversación ya está abierta por Relevo («{}»).", open.title));
         }
         if chat.active_now() && !force {
-            return err(StatusCode::CONFLICT, "Esa conversación tuvo actividad hace menos de 2 minutos: puede que alguien la esté usando. Confirma para abrirla igual.");
+            return err(StatusCode::CONFLICT, "Esa conversación está en uso en otra ventana de la PC. Confirma para abrirla igual.");
+        }
+        if !demo::on() {
+            if let Err(e) = chats::make_visible(&chat, &acct.config_dir) {
+                return err(StatusCode::CONFLICT, e);
+            }
+        }
+        if terminal {
+            return match launcher::open_terminal(&acct, &chat.session_id, chat.cwd.as_deref()) {
+                Ok(()) => Json(json!({ "ok": true })).into_response(),
+                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
         }
         match launcher::start(&acct, &chat.session_id, chat.cwd.as_deref(), &chat.title, copy, trust, auto) {
             Ok(l) => {

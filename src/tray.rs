@@ -8,7 +8,8 @@ use relevo::{launcher, paths, server, state, system};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::num::NonZeroIsize;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -58,7 +59,7 @@ pub fn request_show() {
 
 struct Panel {
     hwnd: HWND,
-    webview: Option<wry::WebView>,
+    webview: Option<Rc<wry::WebView>>,
     hidden_at: Instant,
     visible: bool,
 }
@@ -276,6 +277,16 @@ fn create_webview(hwnd: HWND, w: i32, h: i32) -> Option<wry::WebView> {
 }
 
 fn ensure_panel() {
+    // Crear WebView2 atiende mensajes mientras espera: otro clic en el ícono no debe crear un segundo panel.
+    static BUILDING: AtomicBool = AtomicBool::new(false);
+    if BUILDING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    build_panel();
+    BUILDING.store(false, Ordering::Relaxed);
+}
+
+fn build_panel() {
     PANEL.with(|p| {
         if p.borrow().is_some() {
             return;
@@ -298,7 +309,7 @@ fn ensure_panel() {
                 None,
             );
             let Ok(hwnd) = hwnd else { return };
-            let webview = create_webview(hwnd, w, h);
+            let webview = create_webview(hwnd, w, h).map(Rc::new);
             *p.borrow_mut() = Some(Panel { hwnd, webview, hidden_at: Instant::now() - std::time::Duration::from_secs(5), visible: false });
         }
     });
@@ -306,42 +317,46 @@ fn ensure_panel() {
 
 fn show_panel() {
     ensure_panel();
-    let fallback = PANEL.with(|p| {
+    // Mostrar u ocultar una ventana hace que Windows llame a `panel_proc` ahí mismo, que vuelve a pedir PANEL: nunca se
+    // llama a Windows con el préstamo abierto (cerraba Relevo con «RefCell already borrowed»).
+    let target = PANEL.with(|p| {
         let mut b = p.borrow_mut();
-        let Some(panel) = b.as_mut() else { return true };
-        let Some(wv) = panel.webview.as_ref() else { return true };
+        let panel = b.as_mut()?;
+        let wv = panel.webview.clone()?;
+        panel.visible = true;
+        Some((panel.hwnd, wv))
+    });
+    if let Some((hwnd, wv)) = &target {
+        state::app().panel_visible.store(true, Ordering::Relaxed);
         let (x, y, w, h) = panel_rect();
         unsafe {
-            let _ = SetWindowPos(panel.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
+            let _ = SetWindowPos(*hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
             let _ = wv.set_bounds(wry::Rect { position: wry::dpi::PhysicalPosition::new(0, 0).into(), size: wry::dpi::PhysicalSize::new(w as u32, h as u32).into() });
-            let _ = ShowWindow(panel.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(panel.hwnd);
+            let _ = ShowWindow(*hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(*hwnd);
         }
         let _ = wv.focus();
         let _ = wv.evaluate_script("window.relevoReload && window.relevoReload()");
-        panel.visible = true;
-        false
-    });
-    if fallback {
+    } else {
         system::open(&format!("{}/#k={}", server::local_url(), state::token()));
         return;
     }
-    state::app().panel_visible.store(true, Ordering::Relaxed);
     state::request_refresh(true);
 }
 
 fn hide_panel() {
-    PANEL.with(|p| {
-        if let Some(panel) = p.borrow_mut().as_mut() {
-            if panel.visible {
-                unsafe {
-                    let _ = ShowWindow(panel.hwnd, SW_HIDE);
-                }
-                panel.visible = false;
-                panel.hidden_at = Instant::now();
-            }
-        }
+    let shown = PANEL.with(|p| {
+        let mut b = p.borrow_mut();
+        let panel = b.as_mut().filter(|x| x.visible)?;
+        panel.visible = false;
+        panel.hidden_at = Instant::now();
+        Some(panel.hwnd)
     });
+    if let Some(hwnd) = shown {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
     state::app().panel_visible.store(false, Ordering::Relaxed);
 }
 

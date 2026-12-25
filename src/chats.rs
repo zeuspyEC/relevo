@@ -39,6 +39,7 @@ impl ChatInfo {
 
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, Option<ChatInfo>)>>> = LazyLock::new(Default::default);
 static SLASH_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/\S+$").unwrap());
+static ATTACHED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"@"[^"]*""#).unwrap());
 static PASTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?pasted_content[^>]*>").unwrap());
 
 /// Carpetas de configuración de Claude Code en este equipo: la normal, las `~/.claude-*` y los perfiles de Orca.
@@ -284,8 +285,8 @@ pub fn clean(text: Option<&str>) -> Option<String> {
     if t.is_empty() || t.starts_with('<') || t.starts_with("Caveat:") || t.starts_with("This session is being continued") || t.starts_with("[Request interrupted") {
         return None;
     }
-    // Texto pegado: se quitan las marcas y queda el contenido.
-    let t = util::squash(&PASTED.replace_all(t, " "));
+    // Texto pegado: se quitan las marcas y queda el contenido. De un adjunto (@"ruta") no queda nada.
+    let t = util::squash(&ATTACHED.replace_all(&PASTED.replace_all(t, " "), " "));
     if t.chars().filter(|c| c.is_alphanumeric()).count() < 4 || SLASH_ONLY.is_match(&t) { return None; }
     Some(t)
 }
@@ -300,6 +301,8 @@ mod tests {
             assert_eq!(clean(Some(bad)), None, "{bad}");
         }
         assert_eq!(clean(Some("  Arregla   el\nlogin ")), Some("Arregla el login".into()));
+        assert_eq!(clean(Some(r#"@"C:\x\foto.png""#)), None);
+        assert_eq!(clean(Some(r#"@"C:\x\foto.png" revisa esto"#)), Some("revisa esto".into()));
         assert_eq!(clean(Some("haz esto: <pasted_content id=\"b5c6\"> AutoLab ESPE")), Some("haz esto: AutoLab ESPE".into()));
     }
 

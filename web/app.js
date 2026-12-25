@@ -106,6 +106,41 @@ function toast(msg) {
   toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
 }
 
+// ── Secciones: la pantalla es fija y solo se desplaza #app. Cada sección recuerda por dónde ibas.
+const scroller = $('app');
+const VIEWS = ['inicio', 'chats', 'proyectos'];
+const scrollOf = {};
+let view = VIEWS.includes(localStorage.getItem('relevo.view')) ? localStorage.getItem('relevo.view') : 'inicio';
+function showView(v, top) {
+  if (v !== view) scrollOf[view] = scroller.scrollTop;
+  const moved = v !== view; view = v;
+  localStorage.setItem('relevo.view', v);
+  for (const x of VIEWS) $('view-' + x).hidden = x !== v;
+  for (const b of document.querySelectorAll('.tabs button')) {
+    b.classList.toggle('on', b.dataset.view === v);
+    if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  if (top) scroller.scrollTop = 0; else if (moved) scroller.scrollTop = scrollOf[v] || 0;
+}
+for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => showView(b.dataset.view, b.dataset.view === view));
+showView(view);
+// Botón Atrás de Android: cierra la hoja abierta o vuelve a Inicio. Devuelve 1 si hizo algo.
+window.relevoBack = () => {
+  const open = document.querySelectorAll('.sheet:not([hidden])');
+  if (open.length) { open.forEach(s => { s.hidden = true; }); return 1; }
+  if (!$('main').hidden && view !== 'inicio') { showView('inicio'); return 1; }
+  return 0;
+};
+
+// Solo se redibuja lo que cambió: redibujar todo cada 15 s hacía saltar la pantalla y perdía toques.
+const painted = {};
+function changed(what, ...data) {
+  const s = JSON.stringify(data);
+  if (painted[what] === s) return false;
+  painted[what] = s; return true;
+}
+const minute = () => Math.floor(Date.now() / 60000); // los «hace 3 min» se ponen al día una vez por minuto
+
 function setPc(text, mode) {
   $('pc-text').textContent = text;
   $('pc').className = 'pc' + (mode ? ' ' + mode : '');
@@ -123,21 +158,21 @@ function meter(title, w) {
 
 // ── Vistas
 function showPair(msg) {
-  $('pair').hidden = false; $('main').hidden = true;
+  $('pair').hidden = false; $('main').hidden = true; $('tabs').hidden = true;
   setPc(msg || 'Sin emparejar', 'off');
 }
 
 function render() {
   if (!state) return;
-  $('pair').hidden = true; $('main').hidden = false;
-  setPc(state.pc + ' · en línea · v' + state.version, 'on');
+  $('pair').hidden = true; $('main').hidden = false; $('tabs').hidden = false;
+  setPc('v' + state.version + ' · ' + state.pc, 'on');
   $('error').hidden = !state.error; $('error').textContent = state.error || '';
   $('get-app').hidden = inApp || !state.apk || state.desk;
   document.body.classList.toggle('desk', !!state.desk);
   if (state.desk) loadDesk(); else $('desk-wrap').hidden = true;
 
-  const acc = $('accounts'); acc.replaceChildren();
-  for (const a of state.accounts) {
+  const acc = $('accounts');
+  if (changed('accounts', state.accounts, minute())) { acc.replaceChildren(); for (const a of state.accounts) {
     const color = accent(a.id);
     acc.append(h('div', { class: 'acct' + (a.active ? ' active' : '') },
       h('div', { class: 'acct-head' },
@@ -151,14 +186,16 @@ function render() {
         ? h('div', { class: 'meters' }, meter('5 HORAS', a.fiveHour), meter('SEMANA', a.sevenDay))
         : h('div', { class: 'nodata' }, 'Sin datos todavía: abre Claude Code con esta cuenta.'),
       paceRow(a.pace)));
-  }
+  } }
   renderQueue();
 
   const lw = $('launches-wrap'), ll = $('launches');
   lw.hidden = state.launches.length === 0;
   if (!typingIn(ll)) { ll.replaceChildren(); for (const l of state.launches) ll.append(launchCard(l)); }
 
-  renderChats();
+  $('tab-alert').hidden = !(state.launches.some(l => ['permission', 'decision', 'stuck'].includes(l.pilot)) || (state.queue || []).some(t => ['attention', 'decision'].includes(t.status)));
+
+  if (changed('chats', state.chats, state.accounts.map(a => [a.id, a.label]), minute())) renderChats();
 }
 
 // ── Ritmo: con qué velocidad se está gastando cada ventana y cuándo llegaría al límite
@@ -488,7 +525,7 @@ async function startRemote(terminal) {
     state.launches.unshift(l);
     render();
     poll(l.id);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showView('inicio', true);
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
   finally { btns.forEach(b => { b.disabled = false; }); }
 }
@@ -545,9 +582,9 @@ async function selectAccount(a) {
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
 }
 
-async function load() {
+async function load(ev) {
   if (!key()) { showPair(); return; }
-  const btn = $('refresh'); btn.classList.add('spin');
+  const btn = $('refresh'); if (ev) btn.classList.add('spin'); // gira solo si lo pides tú
   try {
     state = await api('/api/state');
     // Relevo se actualizó en la PC y esta página sigue siendo la anterior (la app del celular la conserva abierta
@@ -574,7 +611,7 @@ function sw(on, label, fn) {
   return h('button', { class: 'switch' + (on ? ' on' : ''), role: 'switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': label, onclick: fn });
 }
 async function loadDesk() {
-  try { desk = await api('/api/desk'); renderDesk(); } catch { /* sin panel de escritorio */ }
+  try { desk = await api('/api/desk'); if (changed('desk', desk)) renderDesk(); } catch { /* sin panel de escritorio */ }
 }
 async function deskDo(action, body) {
   try {
@@ -635,7 +672,7 @@ async function showQr() {
 $('qr-close').addEventListener('click', () => { $('qr-sheet').hidden = true; });
 $('qr-sheet').addEventListener('click', (e) => { if (e.target === $('qr-sheet')) $('qr-sheet').hidden = true; });
 $('close-panel').addEventListener('click', () => { if (deskBridge) deskBridge.postMessage('hide'); });
-window.addEventListener('scroll', () => { document.querySelector('.top').classList.toggle('scrolled', window.scrollY > 4); }, { passive: true });
+scroller.addEventListener('scroll', () => { document.querySelector('.top').classList.toggle('scrolled', scroller.scrollTop > 4); }, { passive: true });
 
 // ── Nuevo chat
 let newAccount = null, newModel = '';
@@ -704,7 +741,7 @@ async function queueNew() {
     toast('Tarea en cola' + (t.branch ? ' (rama ' + t.branch + ')' : ''));
     state.queue = [t].concat((state.queue || []).filter(x => x.id !== t.id));
     renderQueue();
-    $('queue-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    showView('inicio'); $('queue-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
     setTimeout(load, 1500);
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
   finally { btn.disabled = false; }
@@ -720,7 +757,7 @@ async function createNew() {
     state.launches.unshift(l);
     render();
     poll(l.id);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showView('inicio', true);
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
   finally { btn.disabled = false; }
 }
@@ -764,12 +801,12 @@ async function loadProjects(force) {
   if (ploading) return; ploading = true;
   const btn = $('proj-refresh'); btn.disabled = true; btn.textContent = 'Revisando…';
   try {
-    projects = await api('/api/projects' + (force ? '?refresh=1' : ''), { timeout: 30000 }); renderProjects();
+    projects = await api('/api/projects' + (force ? '?refresh=1' : ''), { timeout: 30000 }); if (changed('projects', { ...projects, checking: 0 }, minute())) renderProjects();
     // Mientras la PC consulta GitHub (git fetch en segundo plano), se vuelve a pedir la lista.
     if (projects.checking) setTimeout(() => loadProjects(false), 4000);
   }
   catch (e) { if (e.message !== '401') $('projects').replaceChildren(h('div', { class: 'empty' }, 'No pude leer los proyectos: ' + e.message)); }
-  finally { ploading = false; btn.disabled = false; btn.textContent = 'Revisar GitHub'; }
+  finally { ploading = false; btn.disabled = false; btn.textContent = projects && projects.checking ? 'Comparando…' : 'Revisar GitHub'; }
 }
 function setTab(t) {
   ptab = t; pshown = 6;
@@ -783,12 +820,11 @@ function renderProjects() {
   $('ptab-github').textContent = 'En GitHub' + (gh.length ? ' · ' + gh.length : '');
   $('ptab-local').textContent = 'En esta PC' + (loc.length ? ' · ' + loc.length : '');
   box.replaceChildren();
-  if (projects.checking) box.append(h('div', { class: 'proj-checking' }, 'Comparando con GitHub…'));
   const list = ptab === 'local' ? loc : gh;
   if (ptab === 'github' && projects.githubError) box.append(h('div', { class: 'empty' }, projects.githubError));
   if (!list.length) { hiddenRow(box); if (!(ptab === 'github' && projects.githubError)) box.append(h('div', { class: 'empty' }, ptab === 'local' ? 'No hay repositorios git en Documentos.' : 'No hay repositorios en tu GitHub.')); return; }
   for (const p of list.slice(0, pshown)) box.append(ptab === 'local' ? localCard(p) : githubCard(p));
-  if (list.length > pshown) box.append(h('button', { class: 'more', onclick: () => { pshown += 10; renderProjects(); } }, 'Ver más (' + (list.length - pshown) + ')'));
+  if (list.length > pshown) box.append(h('button', { class: 'ghost more', onclick: () => { pshown += 10; renderProjects(); } }, 'Ver más (' + (list.length - pshown) + ')'));
   hiddenRow(box);
 }
 function localCard(p) {
@@ -799,7 +835,7 @@ function localCard(p) {
   if (p.sync === 'divergente') label = n(p.ahead, 'tuyos') + ' y ' + n(p.behind, 'de GitHub') + ': se separaron';
   const btns = [h('button', { class: 'btn-sm primary-sm', onclick: () => openNew(p.path) }, 'Nuevo chat')];
   if (p.sync === 'atrasado') btns.unshift(h('button', { class: 'btn-sm warn-sm', onclick: () => updateProject(p) }, 'Actualizar'));
-  if (p.chats) btns.push(h('button', { class: 'btn-sm', onclick: () => { $('search').value = p.name; shown = PAGE; renderChats(); $('search').scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, p.chats + (p.chats === 1 ? ' conversación' : ' conversaciones')));
+  if (p.chats) btns.push(h('button', { class: 'btn-sm', onclick: () => { $('search').value = p.name; shown = PAGE; renderChats(); showView('chats', true); } }, p.chats + (p.chats === 1 ? ' conversación' : ' conversaciones')));
   if (p.github) { const url = 'https://github.com/' + p.github; btns.push(h('a', { class: 'btn-sm', href: url, target: '_blank', rel: 'noopener', onclick: (e) => openExternal(e, url) }, 'GitHub')); }
   return h('div', { class: 'proj' },
     projHead(p.name, p.branch, p.name),
@@ -855,6 +891,6 @@ $('ptab-github').addEventListener('click', () => setTab('github'));
 $('proj-refresh').addEventListener('click', () => loadProjects(true));
 if (key()) loadProjects(false);
 
-window.relevoReload = load; // la app Android lo llama al volver a primer plano
+window.relevoReload = () => load(); // la app Android lo llama al volver a primer plano
 
 load();

@@ -1,5 +1,20 @@
 # Cambios
 
+## 2.3.0
+
+### Corregido
+- **La pantalla del celular se movía, se acercaba y se alejaba sola**, y la cabecera desaparecía. Ahora es fija: sin zoom
+  ni desplazamiento lateral, con cualquier ancho y con la letra grande del sistema.
+- Cada 15 segundos se redibujaba todo aunque nada hubiera cambiado. Ahora solo cambia lo que cambió.
+- La comparación con GitHub ya no empuja la lista de proyectos hacia abajo.
+- El botón «Ver más» de Proyectos salía como una barra blanca vacía.
+- **Relevo podía cerrarse solo en la PC** al abrir u ocultar el panel de la bandeja mientras el equipo estaba ocupado.
+- Un archivo adjunto ya no aparece como último mensaje de una conversación.
+
+### Nuevo
+- **Pestañas abajo: Inicio, Chats y Proyectos.** Cada una recuerda por dónde ibas, y un punto rojo en Inicio avisa cuando
+  Claude espera algo de ti. El botón Atrás de Android vuelve a Inicio.
+
 ## 2.2.1
 
 ### Corregido

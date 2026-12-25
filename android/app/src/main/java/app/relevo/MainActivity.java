@@ -178,9 +178,18 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        // Pantalla fija: sin zoom, sin rebote y sin desplazamiento lateral. La letra grande del sistema se respeta hasta 130 %.
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(false);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setTextZoom(Math.min(130, Math.round(getResources().getConfiguration().fontScale * 100)));
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        web.setHorizontalScrollBarEnabled(false);
+        web.setVerticalScrollBarEnabled(false);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setUserAgentString(s.getUserAgentString() + " RelevoApp/2.2.1");
+        s.setUserAgentString(s.getUserAgentString() + " RelevoApp/2.3.0");
         web.addJavascriptInterface(new Bridge(), "RelevoNative");
         web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient() {
@@ -286,7 +295,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (web == null || offline != null) { super.onBackPressed(); return; }
         web.evaluateJavascript(
-                "(function(){var r=0;document.querySelectorAll('.sheet:not([hidden])').forEach(function(s){s.hidden=true;r=1});return r})()",
+                "window.relevoBack?relevoBack():0",
                 v -> { if (!"1".equals(v)) moveTaskToBack(true); });
     }
 

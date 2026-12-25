@@ -1,5 +1,16 @@
 # Cambios
 
+## 2.2.1
+
+### Corregido
+- **El celular seguía mostrando la interfaz anterior** después de actualizar Relevo en la PC, si la app se había quedado
+  abierta de fondo. Ahora detecta el cambio de versión y se recarga sola.
+- App Android: el botón Atrás cierra cualquier hoja abierta, también la del QR.
+
+### Nuevo
+- La cabecera muestra la versión de Relevo que estás usando.
+- La app Android lleva desde ahora el mismo número de versión que la de la PC.
+
 ## 2.2.0
 
 ### Nuevo

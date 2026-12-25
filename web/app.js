@@ -14,6 +14,7 @@ let state = null;
 let current = null;      // conversación abierta en la hoja
 let chosenAccount = null;
 let shown = PAGE;
+let pageVersion = null;  // versión de Relevo que sirvió esta página
 const polling = new Set();
 
 // ── Emparejamiento: la clave llega en el QR como #k=...
@@ -129,7 +130,7 @@ function showPair(msg) {
 function render() {
   if (!state) return;
   $('pair').hidden = true; $('main').hidden = false;
-  setPc(state.pc + ' · en línea', 'on');
+  setPc(state.pc + ' · en línea · v' + state.version, 'on');
   $('error').hidden = !state.error; $('error').textContent = state.error || '';
   $('get-app').hidden = inApp || !state.apk || state.desk;
   document.body.classList.toggle('desk', !!state.desk);
@@ -549,6 +550,11 @@ async function load() {
   const btn = $('refresh'); btn.classList.add('spin');
   try {
     state = await api('/api/state');
+    // Relevo se actualizó en la PC y esta página sigue siendo la anterior (la app del celular la conserva abierta
+    // de fondo): se recarga, salvo que haya una hoja abierta o algo a medio escribir.
+    pageVersion = pageVersion || state.version;
+    const busy = document.querySelector('.sheet:not([hidden])') || /^(INPUT|TEXTAREA)$/.test((document.activeElement || {}).tagName);
+    if (state.version !== pageVersion && !busy) { location.reload(); return; }
     render();
     for (const l of state.launches) {
       if (!['remote', 'error', 'closed'].includes(l.status)) poll(l.id);

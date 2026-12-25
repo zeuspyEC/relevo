@@ -1,6 +1,6 @@
 [package]
 name = "relevo"
-version = "2.2.0"
+version = "2.2.1"
 edition = "2021"
 description = "Relevo: vigila el consumo de tus cuentas de Claude Code y retoma sesiones desde el celular."
 license = "MIT"

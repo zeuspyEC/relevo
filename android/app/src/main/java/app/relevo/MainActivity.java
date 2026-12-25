@@ -180,7 +180,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setUserAgentString(s.getUserAgentString() + " RelevoApp/1.0");
+        s.setUserAgentString(s.getUserAgentString() + " RelevoApp/2.2.1");
         web.addJavascriptInterface(new Bridge(), "RelevoNative");
         web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient() {
@@ -286,7 +286,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (web == null || offline != null) { super.onBackPressed(); return; }
         web.evaluateJavascript(
-                "(function(){var r=0;['sheet','new-sheet'].forEach(function(i){var s=document.getElementById(i);if(s&&!s.hidden){s.hidden=true;r=1}});return r})()",
+                "(function(){var r=0;document.querySelectorAll('.sheet:not([hidden])').forEach(function(s){s.hidden=true;r=1});return r})()",
                 v -> { if (!"1".equals(v)) moveTaskToBack(true); });
     }
 

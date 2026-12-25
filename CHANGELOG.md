@@ -1,5 +1,10 @@
 # Cambios
 
+## 2.4.0
+
+### Nuevo
+- **Chats recientes en Inicio.** Tus últimos cuatro chats, para retomarlos con un toque, y «Ver todos» para ir a la lista.
+
 ## 2.3.0
 
 ### Corregido

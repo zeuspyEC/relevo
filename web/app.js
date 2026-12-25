@@ -195,7 +195,7 @@ function render() {
 
   $('tab-alert').hidden = !(state.launches.some(l => ['permission', 'decision', 'stuck'].includes(l.pilot)) || (state.queue || []).some(t => ['attention', 'decision'].includes(t.status)));
 
-  if (changed('chats', state.chats, state.accounts.map(a => [a.id, a.label]), minute())) renderChats();
+  if (changed('chats', state.chats, state.accounts.map(a => [a.id, a.label]), minute())) { renderChats(); renderRecent(); }
 }
 
 // ── Ritmo: con qué velocidad se está gastando cada ventana y cuándo llegaría al límite
@@ -356,9 +356,12 @@ function renderChats() {
   });
   $('count').textContent = all.length ? String(all.length).padStart(2, '0') : '';
   if (all.length === 0) { list.append(h('div', { class: 'empty' }, q ? 'Sin resultados para «' + q + '».' : 'Aún no hay conversaciones de Claude Code en esta PC.')); return; }
-  for (const c of all.slice(0, shown)) {
-    const owner = state.accounts.find(a => a.id === c.ownerId);
-    list.append(h('button', { class: 'chat', onclick: () => openSheet(c) },
+  for (const c of all.slice(0, shown)) list.append(chatRow(c));
+  if (all.length > shown) list.append(h('button', { class: 'ghost more', onclick: () => { shown += PAGE; renderChats(); } }, 'Ver más (' + (all.length - shown) + ')'));
+}
+function chatRow(c) {
+  const owner = state.accounts.find(a => a.id === c.ownerId);
+  return h('button', { class: 'chat', onclick: () => openSheet(c) },
       h('span', { class: 'rail', style: 'background:' + accent(c.ownerId) + ';box-shadow:0 0 8px ' + accent(c.ownerId) + '88' }),
       h('span', { class: 'body' },
         h('span', { class: 't' }, c.title),
@@ -368,10 +371,15 @@ function renderChats() {
           h('span', { class: 'folder' }, c.folder),
           h('span', {}, '· ' + (owner ? short(owner.label) : 'otra cuenta')),
           c.activeNow ? null : h('span', {}, '· ' + ago(c.lastActivity)))),
-      svg('<path d="m9 6 6 6-6 6"/>', 'chev')));
-  }
-  if (all.length > shown) list.append(h('button', { class: 'ghost more', onclick: () => { shown += PAGE; renderChats(); } }, 'Ver más (' + (all.length - shown) + ')'));
+      svg('<path d="m9 6 6 6-6 6"/>', 'chev'));
 }
+// Los últimos chats, a un toque desde Inicio.
+function renderRecent() {
+  const last = state.chats.slice(0, 4);
+  $('recent-wrap').hidden = last.length === 0;
+  $('recent').replaceChildren(...last.map(chatRow));
+}
+$('recent-all').addEventListener('click', () => { $('search').value = ''; shown = PAGE; renderChats(); showView('chats', true); });
 
 const STEP_OF = { starting: 1, 'trust-needed': 1, 'copy-needed': 1, copying: 2, ready: 3, remote: 4 };
 const STEP_NAMES = ['ABRIR', 'COPIAR', 'CARGAR', 'REMOTO'];

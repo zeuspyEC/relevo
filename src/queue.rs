@@ -55,6 +55,8 @@ pub struct Task {
     /// Intentos de corrección hechos y permitidos.
     pub fixes: u32,
     pub max_fixes: u32,
+    /// Continuaciones del piloto elegidas para esta tarea (sin valor: las de siempre).
+    pub max_nudges: Option<u32>,
     /// Resultado de cada ronda de verificación (las últimas).
     pub reports: Vec<Report>,
     /// Mensaje de corrección esperando cupo de la cuenta.
@@ -156,6 +158,7 @@ pub struct NewTask<'a> {
     pub model: Option<String>,
     pub prompt: String,
     pub after_reset: bool,
+    pub max_nudges: Option<u32>,
 }
 
 /// Agrega una tarea al final de la cola.
@@ -205,6 +208,7 @@ pub fn add(t: NewTask) -> Result<Task, String> {
         created_at: now_ms(),
         not_before,
         max_fixes: verify::DEFAULT_MAX_FIXES,
+        max_nudges: t.max_nudges,
         ..Default::default()
     };
     let mut q = QUEUE.lock();
@@ -270,6 +274,7 @@ pub fn act(id: &str, action: &str) -> Result<(), String> {
                 prompt: t.prompt.clone(),
                 title: t.title.clone(),
                 created_at: t.created_at,
+                max_nudges: t.max_nudges,
                 ..Default::default()
             };
         }
@@ -567,6 +572,9 @@ pub fn tick() {
         if let Some(x) = q.iter_mut().find(|x| x.id == t.id) {
             match r {
                 Ok(l) => {
+                    if let Some(n) = t.max_nudges {
+                        crate::pilot::set_max(&mut l.st.lock(), n);
+                    }
                     x.launch_id = Some(l.id.clone());
                     x.work_dir = Some(l.work_dir.clone());
                     // Commit de partida: después se cuentan los commits que haga la tarea.
@@ -619,6 +627,7 @@ mod tests {
             pilot: pilot.into(),
             pilot_note: Some("nota del piloto".into()),
             nudges: 0,
+            max_nudges: 12,
             answers: 0,
             inbox: None,
             options: Vec::new(),

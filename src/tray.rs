@@ -415,6 +415,8 @@ pub fn run(show_on_start: bool) {
         exit: Box::new(|| post(Cmd::Exit)),
     });
     launcher::set_notifier(|title, text| state::notify(title, text, false));
+    // Antes que la cola y el servidor: así ninguna sesión abierta aparece como perdida.
+    launcher::restore();
     refresh_icon(hwnd, true);
     system::listen_show(request_show);
     server::sync();

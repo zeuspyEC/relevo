@@ -7,6 +7,7 @@ use crate::{demo, paths, pilot, util};
 use chrono::{DateTime, Local};
 use parking_lot::Mutex;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -14,7 +15,8 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Estado cambiante de un lanzamiento (lo leen el servidor y el piloto).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LaunchState {
     pub pid: u32,
     /// starting · copy-needed · trust-needed · copying · ready · remote · closed · error
@@ -22,10 +24,12 @@ pub struct LaunchState {
     pub link: Option<String>,
     pub detail: Option<String>,
     pub autopilot: bool,
-    /// off · waiting · working · nudged · question · permission · limit · done · stuck · stopped
+    /// off · waiting · working · nudged · question · permission · background · limit · done · stuck · stopped
     pub pilot: String,
     pub pilot_note: Option<String>,
     pub nudges: u32,
+    /// Cuántas veces puede pedir continuar (lo cambia el usuario, también en vivo).
+    pub max_nudges: u32,
     pub answers: u32,
     /// Mensaje que el piloto debe escribirle a Claude en cuanto pueda (p. ej. los errores de la verificación).
     pub inbox: Option<String>,
@@ -79,7 +83,7 @@ impl Launch {
             "id": self.id, "sessionId": self.session_id, "title": self.title, "account": self.account_label,
             "status": s.status, "detail": s.detail, "link": s.link, "startedAt": self.started_at.timestamp_millis(),
             "autopilot": s.autopilot, "pilot": s.pilot, "pilotNote": s.pilot_note, "nudges": s.nudges,
-            "maxNudges": pilot::MAX_NUDGES, "isNew": self.is_new, "options": s.options, "question": s.question, "suggestions": s.suggestions,
+            "maxNudges": s.max_nudges, "isNew": self.is_new, "options": s.options, "question": s.question, "suggestions": s.suggestions,
             "canReply": pilot::can_reply(&s.pilot) && s.status == "remote",
         })
     }
@@ -99,6 +103,12 @@ pub fn notify(title: &str, text: &str) {
     }
 }
 
+/// Sigue abierta y sin terminar: se muestra aunque lleve días (proyectos largos).
+fn ongoing(l: &Launch) -> bool {
+    let s = l.st.lock();
+    s.status == "remote" && !matches!(s.pilot.as_str(), "stopped" | "done")
+}
+
 pub fn recent() -> Vec<Arc<Launch>> {
     let mut all = ALL.lock();
     let now = Local::now();
@@ -109,9 +119,158 @@ pub fn recent() -> Vec<Arc<Launch>> {
             s.status == "remote" && s.pilot != "stopped"
         }
     });
-    let mut v: Vec<_> = all.values().filter(|l| now - l.started_at < chrono::Duration::hours(6)).cloned().collect();
+    let mut v: Vec<_> = all.values().filter(|l| now - l.started_at < chrono::Duration::hours(6) || ongoing(l)).cloned().collect();
     v.sort_by(|a, b| b.started_at.cmp(&a.started_at));
     v
+}
+
+// ───────────── Las sesiones sobreviven a un reinicio de Relevo ─────────────
+
+/// Lo necesario para volver a vigilar una consola que sigue abierta.
+#[derive(Clone, Serialize, Deserialize)]
+struct Saved {
+    id: String,
+    session_id: String,
+    account_id: String,
+    account_label: String,
+    title: String,
+    /// Milisegundos (Unix).
+    started_at: i64,
+    #[serde(default)]
+    allow_copy: bool,
+    #[serde(default)]
+    allow_trust: bool,
+    config_dir: String,
+    is_new: bool,
+    cwd: Option<String>,
+    work_dir: String,
+    prompt: Option<String>,
+    model: Option<String>,
+    branch: Option<String>,
+    /// Hora de inicio del proceso: Windows reutiliza los números, y no se debe escribir en la consola de otro.
+    process_started: u64,
+    state: LaunchState,
+}
+
+fn sessions_file() -> std::path::PathBuf {
+    paths::root().join("sesiones.json")
+}
+
+/// Guarda las sesiones con la consola abierta, si algo cambió desde la última vez.
+pub fn save() {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    if demo::on() {
+        return;
+    }
+    let mut last = LAST.lock();
+    let mut open: Vec<Saved> = ALL
+        .lock()
+        .values()
+        .filter(|l| !l.proc.exited())
+        .filter_map(|l| {
+            let state = l.st.lock().clone();
+            Some(Saved {
+                id: l.id.clone(),
+                session_id: l.session_id.clone(),
+                account_id: l.account_id.clone(),
+                account_label: l.account_label.clone(),
+                title: l.title.clone(),
+                started_at: l.started_at.timestamp_millis(),
+                allow_copy: l.allow_copy,
+                allow_trust: l.allow_trust,
+                config_dir: l.config_dir.clone(),
+                is_new: l.is_new,
+                cwd: l.cwd.clone(),
+                work_dir: l.work_dir.clone(),
+                prompt: l.prompt.clone(),
+                model: l.model.clone(),
+                branch: l.branch.clone(),
+                process_started: console::started_at(l.proc.pid)?,
+                state,
+            })
+        })
+        .collect();
+    open.sort_by(|a, b| a.id.cmp(&b.id));
+    let Ok(text) = serde_json::to_string_pretty(&open) else { return };
+    if *last == text {
+        return;
+    }
+    match paths::write_atomic(&sessions_file(), &text) {
+        Ok(()) => *last = text,
+        Err(e) => paths::log(format!("sesiones: no pude guardar ({e})")),
+    }
+}
+
+/// Al iniciar: vuelve a vigilar las consolas que abrió la ejecución anterior y siguen abiertas.
+pub fn restore() {
+    if demo::on() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(sessions_file()) else { return };
+    let saved: Vec<Saved> = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => return paths::log(format!("sesiones: archivo ilegible ({e}); se empieza sin ellas")),
+    };
+    for s in saved {
+        let Some(proc) = ConsoleProcess::attach(s.state.pid, s.process_started).map(Arc::new) else { continue };
+        let mut state = s.state;
+        if state.max_nudges == 0 {
+            state.max_nudges = pilot::DEFAULT_NUDGES;
+        }
+        paths::log(format!("lanzamiento {}: sigue abierta, se retoma (pid={}, piloto={} {}/{})", s.id, state.pid, state.pilot, state.nudges, state.max_nudges));
+        let l = Arc::new(Launch {
+            id: s.id,
+            session_id: s.session_id,
+            account_id: s.account_id,
+            account_label: s.account_label,
+            title: s.title,
+            started_at: util::from_unix_ms(s.started_at).unwrap_or_else(Local::now),
+            allow_copy: s.allow_copy,
+            allow_trust: s.allow_trust,
+            config_dir: s.config_dir,
+            is_new: s.is_new,
+            cwd: s.cwd,
+            work_dir: s.work_dir,
+            prompt: s.prompt,
+            model: s.model,
+            branch: s.branch,
+            st: Mutex::new(state),
+            proc,
+        });
+        ALL.lock().insert(l.id.clone(), l.clone());
+        if let Err(e) = spawn_worker(l) {
+            paths::log(format!("sesiones: {e}"));
+        }
+    }
+}
+
+/// Hilo que vigila la consola: espera el enlace, envía el primer mensaje y sigue con el piloto.
+fn spawn_worker(l: Arc<Launch>) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name(format!("relevo-{}", l.id))
+        .spawn(move || {
+            let proc = l.proc.clone();
+            match l.status().as_str() {
+                "remote" => {} // retomada tras un reinicio: el primer mensaje ya se envió
+                "error" | "closed" => return,
+                _ => {
+                    watch(&l, &proc);
+                    if l.status() != "remote" {
+                        return;
+                    }
+                    if let Some(prompt) = l.prompt.as_deref().filter(|p| !p.is_empty()) {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        console::send_text(proc.pid, prompt);
+                        std::thread::sleep(Duration::from_millis(500));
+                        console::send_keys(proc.pid, &[Key::Enter]);
+                        l.set(None, Some(Some("Primer mensaje enviado. Sigue desde la app de Claude.".into())));
+                    }
+                }
+            }
+            pilot::run(&l, &proc);
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Sesión de Relevo todavía abierta para esa conversación (para no abrirla dos veces).
@@ -179,7 +338,7 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
         is_new: spec.is_new,
         cwd: spec.repo,
         work_dir: spec.dir.clone(),
-        prompt: spec.prompt.clone(),
+        prompt: spec.prompt,
         model: spec.model,
         branch: spec.branch,
         st: Mutex::new(LaunchState {
@@ -191,6 +350,7 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
             pilot: if spec.autopilot { "waiting".into() } else { "off".into() },
             pilot_note: None,
             nudges: 0,
+            max_nudges: pilot::DEFAULT_NUDGES,
             answers: 0,
             inbox: None,
             options: Vec::new(),
@@ -211,25 +371,8 @@ fn launch(spec: Spec) -> Result<Arc<Launch>, String> {
         spec.autopilot,
         proc.pid
     ));
-    let worker = l.clone();
-    let prompt = spec.prompt.unwrap_or_default();
-    std::thread::Builder::new()
-        .name(format!("relevo-{}", l.id))
-        .spawn(move || {
-            watch(&worker, &proc);
-            if worker.status() != "remote" {
-                return;
-            }
-            if !prompt.is_empty() {
-                std::thread::sleep(Duration::from_millis(1500));
-                console::send_text(proc.pid, &prompt);
-                std::thread::sleep(Duration::from_millis(500));
-                console::send_keys(proc.pid, &[Key::Enter]);
-                worker.set(None, Some(Some("Primer mensaje enviado. Sigue desde la app de Claude.".into())));
-            }
-            pilot::run(&worker, &proc);
-        })
-        .map_err(|e| e.to_string())?;
+    save();
+    spawn_worker(l.clone())?;
     Ok(l)
 }
 
@@ -377,6 +520,7 @@ pub fn retry(old: &Launch, account: &Account, cwd: Option<&str>) -> Result<Arc<L
     } else {
         start(account, &old.session_id, cwd.or(old.cwd.as_deref()), &old.title, old.allow_copy, old.allow_trust, auto)
     }?;
+    pilot::set_max(&mut new.st.lock(), s.max_nudges);
     // El nuevo ocupa su lugar en la lista.
     if s.link.is_none() {
         ALL.lock().remove(&old.id);
@@ -752,6 +896,36 @@ mod tests {
     }
 
     use super::*;
+
+    /// Reinicio de Relevo con una consola de verdad abierta: se retoma con su piloto y su cuenta.
+    #[test]
+    fn open_sessions_survive_a_restart() {
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let shell = console::spawn_visible("cmd.exe /k title Prueba de Relevo, reinicio", &dir, &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        let started = console::started_at(shell.pid).unwrap();
+        // El formato que deja la versión anterior: sin los campos que no conocía.
+        let entry = |id: &str, started: u64| {
+            json!({ "id": id, "session_id": "prueba-1234", "account_id": "system", "account_label": "ana", "title": "Largo", "started_at": 1_798_260_000_000i64,
+                "config_dir": dir, "is_new": false, "cwd": dir, "work_dir": dir, "prompt": null, "model": null, "branch": null, "process_started": started,
+                "state": { "pid": shell.pid, "status": "remote", "link": null, "autopilot": false, "pilot": "off", "nudges": 8, "max_nudges": 22 } })
+        };
+        paths::write_atomic(&sessions_file(), &json!([entry("sigue", started), entry("otro-proceso", started + 1)]).to_string()).unwrap();
+        restore();
+        let l = get("sigue").expect("no se retomó");
+        let s = l.st.lock().clone();
+        assert_eq!((s.nudges, s.max_nudges, s.pilot.as_str(), s.autopilot), (8, 22, "off", false));
+        assert_eq!(l.started_at.timestamp_millis(), 1_798_260_000_000);
+        assert!(get("otro-proceso").is_none(), "ese número ya es de otro proceso");
+        // Un cambio en vivo queda guardado para el siguiente reinicio.
+        pilot::set_max(&mut l.st.lock(), 30);
+        save();
+        let again: Vec<Saved> = serde_json::from_str(&std::fs::read_to_string(sessions_file()).unwrap()).unwrap();
+        assert_eq!(again.iter().find(|x| x.id == "sigue").unwrap().state.max_nudges, 30);
+        console::close(shell.pid);
+        ALL.lock().remove("sigue");
+        let _ = std::fs::remove_file(sessions_file());
+    }
 
     #[test]
     fn finds_link() {

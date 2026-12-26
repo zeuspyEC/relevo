@@ -9,13 +9,15 @@
 //! - Termina cuando Claude responde FIN entre dobles corchetes, o al llegar al tope.
 
 use crate::console::{self, ConsoleProcess, Key};
-use crate::launcher::{self, Launch};
+use crate::launcher::{self, Launch, LaunchState};
 use crate::{paths, usage, util};
 use regex::Regex;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-pub const MAX_NUDGES: u32 = 12;
+/// Continuaciones por defecto; cada sesión tiene las suyas y se cambian en vivo desde Relevo.
+pub const DEFAULT_NUDGES: u32 = 12;
+pub const NUDGES_LIMIT: u32 = 999;
 pub const NUDGE: &str = "Piloto automático de Relevo: continúa con el siguiente paso de lo que te pedí. \
 Si necesitas una decisión mía (técnica, de negocio, de costos o cualquier cosa que no puedas decidir con seguridad), \
 pregúntamela claramente y espera mi respuesta; no la decidas por mí. Verifica lo que hagas. \
@@ -86,6 +88,42 @@ Si aparece una decisión que deba tomar yo, pregúntamela y espera. Cuando todo 
 
 pub static DONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[\s*FIN\s*\]\]").unwrap());
 
+/// Tareas en segundo plano que Claude Code anuncia al pie («4 background tasks», «1 shell»…). Mientras las haya,
+/// Claude retoma solo cuando terminan. Solo se mira el pie, bajo la última línea: arriba puede ser parte del chat.
+pub fn background_tasks(screen: &str) -> Option<String> {
+    static TASKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b[1-9]\d* (?:(?:background|local|remote) )?(?:tasks?|shells?|bash(?:es)?|monitors?|agents?|workflows?)\b").unwrap()
+    });
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|x| !x.is_empty()).collect();
+    let rule = lines.iter().rposition(|x| x.starts_with("───"))?;
+    lines[rule + 1..].iter().find_map(|x| TASKS.find(x)).map(|m| m.as_str().to_string())
+}
+
+/// Cambia cuántas veces puede pedir continuar (nunca menos de las ya usadas). Si se había detenido por llegar al
+/// tope y ahora hay margen, sigue.
+pub fn set_max(s: &mut LaunchState, max: u32) {
+    let capped = s.pilot == "stuck" && s.nudges >= s.max_nudges;
+    s.max_nudges = max.clamp(1, NUDGES_LIMIT).max(s.nudges);
+    if capped && s.nudges < s.max_nudges {
+        s.pilot = "waiting".into();
+        s.pilot_note = None;
+    }
+}
+
+/// Enciende o pausa el piloto. Al reactivarlo conserva la cuenta; solo empieza de cero si ya había terminado o
+/// si no quedaba ninguna.
+pub fn switch(s: &mut LaunchState, on: bool) {
+    s.autopilot = on;
+    if on && matches!(s.pilot.as_str(), "off" | "stuck" | "done") {
+        if s.pilot == "done" || s.nudges >= s.max_nudges {
+            s.nudges = 0;
+        }
+        s.pilot = "waiting".into();
+        s.pilot_note = None;
+        s.answers = 0;
+    }
+}
+
 fn set(l: &Launch, pilot: &str, note: Option<String>) {
     let mut s = l.st.lock();
     s.pilot = pilot.into();
@@ -99,7 +137,7 @@ fn set(l: &Launch, pilot: &str, note: Option<String>) {
 
 /// Estados en los que Claude espera algo del usuario y se le puede contestar desde Relevo.
 pub fn can_reply(pilot: &str) -> bool {
-    matches!(pilot, "decision" | "permission" | "stuck" | "done" | "off")
+    matches!(pilot, "decision" | "permission" | "stuck" | "done" | "off" | "background")
 }
 
 /// Tu respuesta desde Relevo: elige una opción del menú (por su texto, comprobado en la pantalla
@@ -175,12 +213,12 @@ fn send_reply(l: &Launch, pid: u32, text: &str, what: &str) -> bool {
     }
     std::thread::sleep(Duration::from_millis(400));
     console::send_keys(pid, &[Key::Enter]);
-    let n = {
+    let (n, max) = {
         let mut s = l.st.lock();
         s.nudges += 1;
-        s.nudges
+        (s.nudges, s.max_nudges)
     };
-    set(l, "nudged", Some(format!("{what} ({n}/{MAX_NUDGES}).")));
+    set(l, "nudged", Some(format!("{what} ({n}/{max}).")));
     paths::log(format!("piloto {}: continuar #{n}", l.id));
     true
 }
@@ -270,6 +308,8 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
     let mut awaiting_busy: Option<Instant> = Some(Instant::now());
     // Pregunta que espera tu decisión (tal como se detectó, para saber cuándo contestaste).
     let mut decision_q: Option<String> = None;
+    // Desde cuándo espera a sus tareas en segundo plano.
+    let mut background_since: Option<Instant> = None;
 
     loop {
         std::thread::sleep(Duration::from_secs(3));
@@ -285,6 +325,11 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
             if pilot != "done" && pilot != "stuck" {
                 set(l, "off", None);
             }
+            // Al reactivarlo se mira la sesión de nuevo, sin arrastrar lo de antes de la pausa.
+            idle_in_row = 0;
+            last_reply = None;
+            background_since = None;
+            noticed.clear();
             continue;
         }
         // Mensaje pendiente de Relevo (los errores de la verificación): se escribe en la misma sesión,
@@ -333,6 +378,7 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
                 last_action = Instant::now();
             }
             awaiting_busy = None;
+            background_since = None;
             set(l, "working", Some("Claude está trabajando.".into()));
             idle_in_row = 0;
             noticed.clear();
@@ -410,8 +456,25 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
             notice("done", format!("«{}» terminó.", l.title), &mut noticed);
             continue;
         }
-        if l.st.lock().nudges >= MAX_NUDGES {
-            stuck(l, &format!("Llegué al tope de {MAX_NUDGES} empujones."));
+        let full = reply_text(&screen);
+        let ask = full.as_deref().map(classify).unwrap_or(Ask::None);
+        // Terminó el turno pero espera sus propias tareas (pruebas, compilaciones…) y no pregunta nada: retoma solo
+        // cuando acaben. Escribirle solo gastaría tokens y continuaciones.
+        if let Some(tasks) = background_tasks(&screen).filter(|_| ask == Ask::None) {
+            let since = *background_since.get_or_insert_with(Instant::now);
+            set(l, "background", Some(format!("Claude espera sus tareas en segundo plano ({tasks}) y seguirá solo. No le escribo.")));
+            if since.elapsed() > Duration::from_secs(60 * 60) {
+                notice("background", format!("«{}» lleva más de una hora esperando tareas en segundo plano.", l.title), &mut noticed);
+            }
+            continue;
+        }
+        background_since = None;
+        let (nudges, max) = {
+            let s = l.st.lock();
+            (s.nudges, s.max_nudges)
+        };
+        if nudges >= max {
+            stuck(l, &format!("Llegué al tope de {max} continuaciones. Súbelo con + y sigo."));
             continue;
         }
         if idle_in_row >= 3 {
@@ -428,8 +491,7 @@ pub fn run(l: &Launch, p: &ConsoleProcess) {
         }
         last_reply = reply.clone();
         // ¿Pregunta algo? Se decide desde la primera vez qué hacer.
-        let full = reply_text(&screen);
-        let sent = match full.as_deref().map(classify).unwrap_or(Ask::None) {
+        let sent = match ask {
             Ask::Decision => {
                 let q = pending_decision(&tail, &screen).unwrap_or_else(|| util::trim(reply.as_deref().unwrap_or_default(), 200));
                 decision_q = Some(q.clone());
@@ -537,6 +599,53 @@ mod tests {
     }
 
     use super::*;
+
+    fn paused(pilot: &str, nudges: u32, max: u32) -> LaunchState {
+        LaunchState { pilot: pilot.into(), nudges, max_nudges: max, ..Default::default() }
+    }
+
+    #[test]
+    fn background_work_is_not_idle() {
+        // Pantalla real: terminó el turno contando cómo va, con pruebas corriendo.
+        let screen = "● Sigo trabajando. Esto es lo que hay:\n\n  Cuando terminen las pruebas, reviso la lista y subo el código.\n\n✻ Worked for 28m 54s · done 0:06 · 2 shells still running\n\n──────── PROYECTO ─\n>\n────────────\n\n  ⏵⏵ auto mode on · 4 background tasks · ↓ to manage\n";
+        assert_eq!(background_tasks(screen).as_deref(), Some("4 background tasks"));
+        assert_eq!(classify(&reply_text(screen).unwrap()), Ask::None);
+        assert!(background_tasks(&screen.replace("4 background tasks", "1 shell")).is_some());
+        // Ya no corre nada (el «still running» de arriba quedó escrito) o solo se menciona en el chat.
+        assert!(background_tasks(&screen.replace(" · 4 background tasks · ↓ to manage", " (shift+tab to cycle)")).is_none());
+        assert!(background_tasks("● Lancé 3 agents y 2 shells.\n────────\n>\n────────\n  ⏵⏵ auto mode on").is_none());
+        assert!(background_tasks("").is_none());
+    }
+
+    #[test]
+    fn limit_changes_live() {
+        // En pausa con 8 de 12: subir el tope y reactivar conserva la cuenta.
+        let mut s = paused("off", 8, 12);
+        set_max(&mut s, 22);
+        switch(&mut s, true);
+        assert_eq!((s.nudges, s.max_nudges, s.pilot.as_str(), s.autopilot), (8, 22, "waiting", true));
+        // Nunca por debajo de lo usado, ni cero, ni sin límite.
+        set_max(&mut s, 3);
+        assert_eq!(s.max_nudges, 8);
+        let mut s = paused("off", 0, 12);
+        set_max(&mut s, 0);
+        assert_eq!(s.max_nudges, 1);
+        set_max(&mut s, u32::MAX);
+        assert_eq!(s.max_nudges, NUDGES_LIMIT);
+        // Detenido por el tope: con margen sigue solo. Detenido por otra causa, no.
+        let mut s = paused("stuck", 12, 12);
+        set_max(&mut s, 13);
+        assert_eq!(s.pilot, "waiting");
+        let mut s = paused("stuck", 5, 12);
+        set_max(&mut s, 20);
+        assert_eq!(s.pilot, "stuck");
+        // Sin continuaciones restantes, o tras terminar, activar empieza otra tanda.
+        for pilot in ["stuck", "done"] {
+            let mut s = paused(pilot, 12, 12);
+            switch(&mut s, true);
+            assert_eq!((s.nudges, s.pilot.as_str()), (0, "waiting"));
+        }
+    }
 
     #[test]
     fn detectors() {

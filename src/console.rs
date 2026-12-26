@@ -14,7 +14,7 @@ use windows::Win32::System::Console::{
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
 };
 
 const GENERIC_READ: u32 = 0x8000_0000;
@@ -175,6 +175,12 @@ unsafe impl Send for ConsoleProcess {}
 unsafe impl Sync for ConsoleProcess {}
 
 impl ConsoleProcess {
+    /// Un proceso ya abierto, solo si es el mismo que empezó en `started` (los números se reutilizan).
+    pub fn attach(pid: u32, started: u64) -> Option<Self> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid).ok()? };
+        let p = Self { pid, handle };
+        (started_at(pid) == Some(started)).then_some(p)
+    }
     pub fn exited(&self) -> bool { unsafe { WaitForSingleObject(self.handle, 0) != WAIT_TIMEOUT } }
 }
 
@@ -241,6 +247,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(one.exited());
         assert!(!other.exited(), "no toca otras consolas");
+        // Tras un reinicio se retoma esa misma consola, y nunca otra que reutilice su número.
+        let started = started_at(other.pid).unwrap();
+        assert!(ConsoleProcess::attach(other.pid, started).is_some_and(|p| !p.exited()));
+        assert!(ConsoleProcess::attach(other.pid, started + 1).is_none());
         assert!(close(other.pid));
     }
 }

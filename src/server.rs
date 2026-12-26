@@ -417,6 +417,9 @@ async fn api_resume(bytes: Bytes) -> Response {
         }
         match launcher::start(&acct, &chat.session_id, chat.cwd.as_deref(), &chat.title, copy, trust, auto) {
             Ok(l) => {
+                if let Some(n) = max_nudges_of(&v) {
+                    crate::pilot::set_max(&mut l.st.lock(), n);
+                }
                 state::notify("Relevo", &format!("Desde el celular: «{}» se abrió con {}.", chat.title, acct.label()), false);
                 Json(l.dto()).into_response()
             }
@@ -489,6 +492,7 @@ async fn api_queue_add(bytes: Bytes) -> Response {
             model: s_of(&v, "model").map(|m| m.to_lowercase()),
             prompt: s_of(&v, "prompt").unwrap_or_default(),
             after_reset: b_of(&v, "afterReset"),
+            max_nudges: max_nudges_of(&v),
         };
         match crate::queue::add(task) {
             Ok(t) => Json(t.dto(Some(acct.label()))).into_response(),
@@ -521,6 +525,9 @@ async fn api_new(bytes: Bytes) -> Response {
         let (model, branch) = (s_of(&v, "model"), s_of(&v, "branch"));
         match launcher::start_new(&acct, &dir, &prompt, b_of(&v, "autopilot"), model.as_deref(), branch.as_deref()) {
             Ok(l) => {
+                if let Some(n) = max_nudges_of(&v) {
+                    crate::pilot::set_max(&mut l.st.lock(), n);
+                }
                 state::notify("Relevo", &format!("Desde el celular: chat nuevo en «{}» con {}.", folder_name(&dir), acct.label()), false);
                 Json(l.dto()).into_response()
             }
@@ -613,21 +620,31 @@ async fn api_reply(UrlPath(id): UrlPath<String>, bytes: Bytes) -> Response {
     }
 }
 
+/// Enciende o pausa el piloto (`on`) y/o cambia cuántas veces puede pedir continuar (`maxNudges`), también en vivo.
 async fn api_pilot(UrlPath(id): UrlPath<String>, bytes: Bytes) -> Response {
     let Some(l) = launcher::get(&id) else { return StatusCode::NOT_FOUND.into_response() };
-    let on = b_of(&body(&bytes), "on");
-    {
-        let mut s = l.st.lock();
-        s.autopilot = on;
-        if on && matches!(s.pilot.as_str(), "off" | "stuck" | "done") {
-            s.pilot = "waiting".into();
-            s.pilot_note = None;
-            s.nudges = 0;
-            s.answers = 0;
-        }
+    let v = body(&bytes);
+    let (on, max) = (field(&v, "on").as_bool(), max_nudges_of(&v));
+    if on.is_none() && max.is_none() {
+        return err(StatusCode::BAD_REQUEST, "Falta qué cambiar del piloto.");
     }
-    paths::log(format!("piloto {id}: {}", if on { "encendido" } else { "pausado" }));
+    let note = {
+        let mut s = l.st.lock();
+        if let Some(n) = max {
+            crate::pilot::set_max(&mut s, n);
+        }
+        if let Some(on) = on {
+            crate::pilot::switch(&mut s, on);
+        }
+        format!("piloto {id}: {} ({}/{})", if s.autopilot { "encendido" } else { "pausado" }, s.nudges, s.max_nudges)
+    };
+    paths::log(note);
+    blocking(launcher::save).await;
     Json(l.dto()).into_response()
+}
+
+fn max_nudges_of(v: &Value) -> Option<u32> {
+    field(v, "maxNudges").as_u64().map(|n| n.min(crate::pilot::NUDGES_LIMIT as u64) as u32)
 }
 
 // ───────────── Panel de escritorio (solo desde esta PC) ─────────────

@@ -224,7 +224,8 @@ function decisionBox(t) { return t.launch ? replyBox(t.launch) : null; }
 const drafts = {};
 function replyBox(l) {
   const asks = l.pilot === 'decision' || l.pilot === 'permission' || l.pilot === 'stuck';
-  if (!asks || !l.canReply) return null;
+  // Detenido por el máximo: no hay pregunta de Claude, basta con subirlo.
+  if (!asks || !l.canReply || (l.pilot === 'stuck' && l.nudges >= l.maxNudges)) return null;
   const m = (l.pilotNote || '').match(/«([\s\S]*)»/);
   const full = (l.question || (m ? m[1] : l.pilotNote) || '').replace(/^●\s*/, '');
   // Pregunta breve: la frase con «?» (o el comienzo); el resto, plegado.
@@ -273,7 +274,7 @@ async function sendReply(l, body) {
   } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
 }
 // No redibujar mientras escribes una respuesta (se perdería el foco).
-function typingIn(el) { const a = document.activeElement; return !!(el && a && a.classList && a.classList.contains('qask-input') && el.contains(a)); }
+function typingIn(el) { const a = document.activeElement; return !!(el && a && a.classList && (a.classList.contains('qask-input') || a.classList.contains('pilot-num')) && el.contains(a)); }
 function swap(el, node) { if (!typingIn(el)) el.replaceWith(node); }
 function verifyBox(t) {
   const reps = t.reports || [];
@@ -413,7 +414,7 @@ function launchCard(l) {
 const PILOT = {
   off: 'Piloto apagado', waiting: 'Piloto listo', working: 'Claude trabajando', nudged: 'Pidió continuar',
   question: 'Respondió una pregunta', permission: 'Espera tu permiso', limit: 'Esperando reinicio del límite',
-  done: 'Trabajo terminado', stuck: 'Piloto en pausa', stopped: 'Piloto detenido', decision: 'Espera tu decisión',
+  background: 'Espera sus tareas', done: 'Trabajo terminado', stuck: 'Piloto en pausa', stopped: 'Piloto detenido', decision: 'Espera tu decisión',
 };
 function pilotRow(l) {
   const cls = l.pilot === 'permission' || l.pilot === 'stuck' || l.pilot === 'decision' ? ' alert' : l.pilot === 'done' ? ' done' : l.autopilot ? ' on' : '';
@@ -422,19 +423,53 @@ function pilotRow(l) {
       h('span', { class: 'pilot-dot' }),
       h('span', { class: 'pilot-name' }, 'PILOTO'),
       h('span', { class: 'pilot-state' }, PILOT[l.pilot] || l.pilot),
-      h('span', { class: 'pilot-count' }, l.nudges ? l.nudges + '/' + l.maxNudges : ''),
       h('button', { class: 'btn-sm', onclick: () => setPilot(l, !l.autopilot) }, l.autopilot ? 'Pausar' : 'Activar')),
+    l.pilot === 'stopped' ? null : maxRow(l),
     l.pilotNote && !replyBox(l) ? h('div', { class: 'pilot-note' }, l.pilotNote) : null,
     replyBox(l));
 }
+// Cuántas veces puede pedir continuar: se cambia en vivo, con el piloto activo o en pausa.
+const NUDGES_LIMIT = 999;
+const maxEdits = {};     // cambios todavía sin enviar: id → { value, timer }
+function maxRow(l) {
+  const low = Math.max(1, l.nudges || 0);
+  const input = h('input', { class: 'pilot-num', type: 'number', inputmode: 'numeric', min: low, max: NUDGES_LIMIT, 'aria-label': 'Máximo de continuaciones',
+    onfocus: (e) => e.target.select(), onchange: (e) => edit(parseInt(e.target.value, 10)),
+    onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); } });
+  const now = () => (maxEdits[l.id] ? maxEdits[l.id].value : l.maxNudges);
+  const edit = (n) => {
+    const value = Number.isFinite(n) ? Math.min(NUDGES_LIMIT, Math.max(low, n)) : now();
+    input.value = value;
+    if (maxEdits[l.id]) clearTimeout(maxEdits[l.id].timer);
+    // Varios toques seguidos se envían juntos.
+    maxEdits[l.id] = { value, timer: setTimeout(() => sendPilot(l, {}), 600) };
+  };
+  input.value = now();
+  return h('div', { class: 'pilot-max' },
+    h('span', { class: 'pilot-max-k' }, 'Continuaciones', h('b', {}, (l.nudges || 0) + ' de')),
+    h('span', { class: 'stepper' },
+      h('button', { type: 'button', 'aria-label': 'Una menos', onclick: () => edit(now() - 1) }, '−'), input,
+      h('button', { type: 'button', 'aria-label': 'Una más', onclick: () => edit(now() + 1) }, '+')));
+}
+async function sendPilot(l, body) {
+  const pending = maxEdits[l.id];
+  if (pending) { clearTimeout(pending.timer); body.maxNudges = pending.value; }
+  let n;
+  try { n = await api('/api/launch/' + l.id + '/pilot', { method: 'POST', body }); }
+  catch (e) {
+    if (maxEdits[l.id] === pending) delete maxEdits[l.id];
+    if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message);
+    render();
+    return null;
+  }
+  if (maxEdits[l.id] === pending) delete maxEdits[l.id];
+  const i = state.launches.findIndex(x => x.id === n.id); if (i >= 0) state.launches[i] = n;
+  const el = document.getElementById('launch-' + n.id); if (el) swap(el, launchCard(n));
+  if (n.autopilot) watchPilot(n.id);
+  return n;
+}
 async function setPilot(l, on) {
-  try {
-    const n = await api('/api/launch/' + l.id + '/pilot', { method: 'POST', body: { on } });
-    const el = document.getElementById('launch-' + l.id);
-    if (el) el.replaceWith(launchCard(n));
-    toast(on ? 'Piloto automático activado' : 'Piloto en pausa');
-    if (on) watchPilot(l.id);
-  } catch (e) { if (e.message !== '401') toast(e.message === 'offline' ? 'Sin conexión con la PC' : e.message); }
+  if (await sendPilot(l, { on })) toast(on ? 'Piloto automático activado' : 'Piloto en pausa');
 }
 
 async function retry(l) {
@@ -525,7 +560,7 @@ async function startRemote(terminal) {
     const needsCopy = current.ownerId !== chosenAccount.id;
     const l = await api('/api/resume', {
       method: 'POST',
-      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked, autopilot: $('autopilot').checked, force, terminal },
+      body: { sessionId: current.sessionId, accountId: chosenAccount.id, allowCopy: needsCopy && $('allow-copy').checked, allowTrust: $('allow-trust').checked, autopilot: $('autopilot').checked, maxNudges: stepValue('autopilot-max'), force, terminal },
     });
     closeSheet();
     if (terminal) { toast('Abierta en una terminal de la PC'); return; }
@@ -735,6 +770,7 @@ function newBody() {
     model: newModel || null,
     prompt: $('new-prompt').value,
     autopilot: $('new-autopilot').checked,
+    maxNudges: stepValue('new-autopilot-max'),
     afterReset: $('new-after-reset').checked,
   };
 }
@@ -778,6 +814,8 @@ $('new-queue').addEventListener('click', queueNew);
 $('new-sheet').addEventListener('click', (e) => { if (e.target === $('new-sheet')) $('new-sheet').hidden = true; });
 
 // ── Eventos
+function stepValue(id, by = 0) { return Math.min(NUDGES_LIMIT, Math.max(1, (parseInt($(id).value, 10) || 12) + by)); }
+for (const b of document.querySelectorAll('[data-step]')) b.addEventListener('click', () => { $(b.dataset.for).value = stepValue(b.dataset.for, Number(b.dataset.step)); });
 $('refresh').addEventListener('click', load);
 $('search').addEventListener('input', () => { shown = PAGE; if (state) renderChats(); });
 $('sheet-cancel').addEventListener('click', closeSheet);

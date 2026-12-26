@@ -118,7 +118,8 @@ el modo de permisos oficial `--permission-mode auto` y vigila la consola:
 | Lo que ve en la consola | Lo que hace el piloto |
 |---|---|
 | Claude trabajando (`esc to interrupt`, compactando) | Espera. |
-| Claude terminó su turno pero no el trabajo | Le pide continuar, hasta 12 veces. Si responde lo mismo que la vez anterior, se detiene (no insiste). |
+| Claude terminó su turno pero no el trabajo | Le pide continuar, hasta el máximo de esa sesión (12 si no lo cambias). Si responde lo mismo que la vez anterior, se detiene (no insiste). |
+| Claude terminó su turno y espera sus tareas en segundo plano (`4 background tasks`), sin preguntar nada | **No escribe.** Claude retoma solo cuando terminan. Si pasa más de una hora, te avisa. |
 | Claude ofrece algo extra («¿quieres que también…?») | Le responde que no hace falta y que termine lo pedido. |
 | Claude pregunta si sigue con lo pedido, sin nada delicado | Le responde que sí. |
 | **Una decisión tuya**: un menú de opciones, o una pregunta técnica, de costos, de borrar, publicar, producción, credenciales… | **No responde nada.** Marca la sesión «Espera tu decisión», te avisa y sigue cuando contestas. |
@@ -135,6 +136,13 @@ Ante la duda, el piloto trata la pregunta como una decisión tuya. Solo actúa e
 abrió con el piloto activado: no lee ni escribe en otras consolas o conversaciones.
 
 Puedes pausarlo o reactivarlo en cualquier momento desde la tarjeta de la sesión en el celular.
+
+**Cuántas veces puede pedir continuar** lo decides tú: con − y + (o escribiendo el número, hasta 999) al iniciar la
+sesión y también en vivo, con el piloto activo o en pausa. La cuenta se conserva al pausar y reactivar; si se detuvo
+por llegar al máximo, al subirlo sigue solo.
+
+Si Relevo se cierra o se actualiza, al volver retoma las sesiones que siguen abiertas en la PC, con su piloto y su cuenta.
+
 El piloto nunca cambia de cuenta por su cuenta.
 
 ## Cola de tareas y ritmo

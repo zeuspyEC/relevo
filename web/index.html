@@ -133,7 +133,9 @@
       </div>
       <div class="pilot-opt">
         <label class="check"><input type="checkbox" id="autopilot"><span><b>Piloto automático</b></span></label>
-        <p class="muted">Sigue trabajando solo hasta terminar: elige la opción recomendada cuando Claude pregunta, le pide continuar cuando se detiene y, si la cuenta llega al límite, espera su reinicio y retoma. Lo delicado (borrar, publicar…) lo sigue aprobando quien está al mando: tú.</p>
+        <div class="pilot-max"><span class="pilot-max-k">Veces que puede pedir continuar</span>
+          <span class="stepper"><button type="button" data-step="-1" data-for="autopilot-max" aria-label="Menos">−</button><input id="autopilot-max" class="pilot-num" type="number" inputmode="numeric" min="1" max="999" value="12" aria-label="Máximo de continuaciones"><button type="button" data-step="1" data-for="autopilot-max" aria-label="Más">+</button></span></div>
+        <p class="muted">Sigue trabajando solo hasta terminar: le pide continuar cuando se detiene, espera sin escribir si Claude tiene tareas en segundo plano y, si la cuenta llega al límite, espera su reinicio y retoma. Lo delicado (borrar, publicar…) lo sigue aprobando quien está al mando: tú.</p>
       </div>
       <div id="sheet-warn" class="note caution" hidden></div>
       <div class="row">
@@ -184,6 +186,8 @@
 
       <div class="pilot-opt">
         <label class="check"><input type="checkbox" id="new-autopilot"><span><b>Piloto automático</b> hasta terminar</span></label>
+        <div class="pilot-max"><span class="pilot-max-k">Veces que puede pedir continuar</span>
+          <span class="stepper"><button type="button" data-step="-1" data-for="new-autopilot-max" aria-label="Menos">−</button><input id="new-autopilot-max" class="pilot-num" type="number" inputmode="numeric" min="1" max="999" value="12" aria-label="Máximo de continuaciones"><button type="button" data-step="1" data-for="new-autopilot-max" aria-label="Más">+</button></span></div>
       </div>
       <div class="queue-opt">
         <p class="muted"><b>Poner en cola</b>: Relevo la ejecuta con el piloto cuando la cuenta quede libre, en su propia rama si la carpeta usa git. Si la cuenta no tiene cupo, espera a su reinicio.</p>

@@ -98,6 +98,7 @@ pub fn start_worker() {
                 let r = std::panic::catch_unwind(|| {
                     refresh(full);
                     crate::queue::tick();
+                    crate::launcher::save();
                     server::sync();
                 });
                 if r.is_err() {

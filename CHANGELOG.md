@@ -1,5 +1,18 @@
 # Cambios
 
+## 2.5.0
+
+### Nuevo
+- **Tú decides cuántas veces puede pedir continuar el piloto.** Con − y + o escribiendo el número, al iniciar y también
+  en vivo, en cada sesión. Antes eran 12 fijas. Al subirlo, un piloto que se había detenido por el máximo sigue solo.
+- **Las sesiones sobreviven a un reinicio o una actualización de Relevo:** siguen en la lista con su piloto y su cuenta.
+
+### Corregido
+- **El piloto le escribía a Claude mientras esperaba sus propias pruebas o tareas en segundo plano**, sin que hubiera
+  preguntado nada. Ahora espera en silencio, y no gasta continuaciones.
+- Pausar y reactivar el piloto ya no pone la cuenta en cero.
+- Una sesión abierta hace más de 6 horas desaparecía de Inicio aunque siguiera trabajando.
+
 ## 2.4.0
 
 ### Nuevo
